@@ -6,7 +6,6 @@ rust-version = "1.88"
 description = "A lightweight terminal SSH connection manager"
 authors = ["Xingqiu Xu <hilbertanjou83@gmail.com>"]
 repository = "https://github.com/Lingbou/Line"
-homepage = "https://github.com/Lingbou/Line"
 readme = "README.md"
 
 license = "GPL-3.0-only"
