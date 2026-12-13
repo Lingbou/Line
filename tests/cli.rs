@@ -1,3 +1,19 @@
+#[test]
+fn help_describes_a_cross_platform_manager() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_line"))
+        .arg("--help")
+        .output()
+        .expect("run line --help");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Lightweight TUI SSH connection manager"),
+        "help output: {stdout}"
+    );
+    assert!(!stdout.contains("Linux TUI"), "help output: {stdout}");
+}
+
 #[cfg(unix)]
 mod unix {
     use std::env;

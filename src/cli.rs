@@ -113,7 +113,7 @@ fn load_profiles(store: &ConfigStore) -> Result<Vec<Profile>, String> {
 
 fn print_help() {
     println!(
-        "Line: Lightweight Linux TUI SSH connection manager
+        "Line: Lightweight TUI SSH connection manager
 
 USAGE:
     line                          Launch interactive TUI

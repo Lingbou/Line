@@ -47,8 +47,8 @@ copyright = "2026 Xingqiu Xu"
 license-file = ["LICENSE", "4"]
 depends = "$auto, openssh-client"
 extended-description = """\
-Line is a lightweight Linux TUI for quickly opening SSH connections without \
-repeatedly typing hostnames, usernames, or passwords."""
+Line is a lightweight terminal SSH connection manager that avoids repeatedly \
+typing hostnames, usernames, or passwords."""
 section = "net"
 priority = "optional"
 assets = [
