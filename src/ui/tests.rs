@@ -431,6 +431,65 @@ fn connection_form_marks_a_missing_jump_profile() {
 }
 
 #[test]
+fn transfer_dialog_shows_direction_fields_and_actions() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.begin_transfer();
+    app.handle_event(Event::Paste("local.txt".into()));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("/tmp/remote.txt".into()));
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    for expected in [
+        "Transfer file",
+        "Connection",
+        "Production",
+        "Direction",
+        "‹ Upload ›",
+        "Local path",
+        "local.txt",
+        "Remote path",
+        "/tmp/remote.txt",
+        "Enter  Transfer",
+        "Esc  Cancel",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected}:\n{rendered}"
+        );
+    }
+}
+
+#[test]
+fn transfer_dialog_fits_the_minimum_supported_layout() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.begin_transfer();
+
+    let backend = TestBackend::new(40, 22);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    assert!(rendered.contains("Transfer file"), "{rendered}");
+    assert!(rendered.contains("Local path"), "{rendered}");
+    assert!(rendered.contains("Enter  Transfer"), "{rendered}");
+}
+
+#[test]
+fn wide_browse_actions_show_the_transfer_shortcut() {
+    let mut app = App::new(vec![profile("Production")]);
+
+    let backend = TestBackend::new(80, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    assert!(rendered_text(&terminal).contains("Ctrl+F  Transfer"));
+}
+
+#[test]
 fn responsive_layouts_render_at_supported_terminal_sizes() {
     for (width, height) in [(100, 32), (72, 24), (60, 24), (40, 22)] {
         let backend = TestBackend::new(width, height);

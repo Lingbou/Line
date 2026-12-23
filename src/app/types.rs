@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::config::{JumpHop, PortForward};
+use crate::ssh::TransferDirection;
 
 /// The default SSH port used when a form is opened.
 pub const DEFAULT_PORT: u16 = 22;
@@ -97,6 +98,8 @@ pub enum AppAction {
     None,
     /// Replace the TUI with an OpenSSH process for this profile.
     Connect(String),
+    /// Run a one-shot file transfer through a saved connection profile.
+    Transfer(TransferRequest),
     /// Persist a newly-created or edited profile. Key import/paste is
     /// intentionally left to the storage adapter.
     Save(ProfileDraft),
@@ -124,6 +127,7 @@ pub struct KeyChoice {
 pub enum Screen {
     Browse,
     Form,
+    Transfer,
     ConfirmDelete,
     ConfirmDeleteKey,
     Error,
@@ -161,6 +165,36 @@ impl ForwardMode {
         let current = modes.iter().position(|mode| *mode == self).unwrap_or(0) as i32;
         modes[(current + delta).rem_euclid(modes.len() as i32) as usize]
     }
+}
+
+/// One-shot transfer requested from the TUI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferRequest {
+    pub profile_id: String,
+    pub direction: TransferDirection,
+    pub local_path: String,
+    pub remote_path: String,
+}
+
+/// Field receiving input in the transfer dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferField {
+    LocalPath,
+    RemotePath,
+    Direction,
+}
+
+/// Mutable state rendered by the transfer dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferState {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub direction: TransferDirection,
+    pub local_path: String,
+    pub remote_path: String,
+    pub field: TransferField,
+    pub cursor: usize,
+    pub error: Option<String>,
 }
 
 /// What the form's jump field selects.

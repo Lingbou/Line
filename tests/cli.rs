@@ -12,6 +12,8 @@ fn help_describes_a_cross_platform_manager() {
         "help output: {stdout}"
     );
     assert!(!stdout.contains("Linux TUI"), "help output: {stdout}");
+    assert!(stdout.contains("line upload"), "help output: {stdout}");
+    assert!(stdout.contains("line download"), "help output: {stdout}");
 }
 
 #[cfg(unix)]
@@ -141,6 +143,56 @@ mod unix {
         assert!(
             stderr.contains("cannot listen to port: 8080"),
             "stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn upload_and_download_commands_drive_scp() {
+        let root = TempDir::new().expect("temp dir");
+        write_profile(root.path());
+        let path = root.path().join("fake-bin/scp");
+        fs::create_dir_all(path.parent().expect("fake bin")).expect("create fake bin");
+        fs::write(
+            &path,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SCP_RECORD\"\nexit 0\n",
+        )
+        .expect("write fake scp");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod fake scp");
+        let record = root.path().join("scp-args");
+        let search_path = env::join_paths(
+            std::iter::once(root.path().join("fake-bin"))
+                .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+        )
+        .expect("join PATH");
+
+        let run = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_line"))
+                .env("LINE_CONFIG_DIR", root.path())
+                .env("PATH", &search_path)
+                .env("SCP_RECORD", &record)
+                .args(args)
+                .output()
+                .expect("run line")
+        };
+
+        let upload = run(&["upload", "Example", "local.txt", "/tmp/remote.txt"]);
+        assert!(upload.status.success(), "upload failed");
+        let args = fs::read_to_string(&record).expect("upload args");
+        let args: Vec<&str> = args.lines().collect();
+        assert!(args.windows(2).any(|pair| pair == ["-P", "22"]));
+        assert!(args.contains(&"-r"));
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["local.txt", "root@example.com:/tmp/remote.txt"]
+        );
+
+        let download = run(&["download", "Example", "/tmp/remote.txt", "local.txt"]);
+        assert!(download.status.success(), "download failed");
+        let args = fs::read_to_string(&record).expect("download args");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            &args[args.len() - 2..],
+            ["root@example.com:/tmp/remote.txt", "local.txt"]
         );
     }
 

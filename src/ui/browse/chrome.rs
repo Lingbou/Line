@@ -147,6 +147,17 @@ pub(super) fn draw_actions(
     draw_button(frame, delete, "Ctrl+D  Delete", ButtonTone::Quiet);
     regions.add(edit.x, edit.y, edit.width, 1, MouseTarget::Edit);
     regions.add(delete.x, delete.y, delete.width, 1, MouseTarget::Delete);
+    let transfer = Rect::new(delete.right() + 2, secondary_y, 17, 1);
+    if transfer.right() <= area.right() {
+        draw_button(frame, transfer, "Ctrl+F  Transfer", ButtonTone::Quiet);
+        regions.add(
+            transfer.x,
+            transfer.y,
+            transfer.width,
+            1,
+            MouseTarget::Transfer,
+        );
+    }
 }
 
 pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {

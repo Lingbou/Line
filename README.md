@@ -108,6 +108,12 @@ line <name>
 # Connect to a profile whose name begins with '-'
 line -- <name>
 
+# Upload a local file or directory through a saved profile
+line upload <name> <local-path> <remote-path>
+
+# Download a remote file or directory through a saved profile
+line download <name> <remote-path> <local-path>
+
 # List all saved connections in plain text
 line -l
 line --list
@@ -134,6 +140,7 @@ line --help
 | `Ctrl+T` | Add connection |
 | `Ctrl+E` | Edit selected connection |
 | `Ctrl+D` | Delete selected connection |
+| `Ctrl+F` | Transfer a file or directory to / from the selected connection |
 | `Ctrl+C` | Quit |
 | `Home` / `End` | Jump to first / last connection |
 | `PageUp` / `PageDown` | Scroll by 5 connections |
@@ -189,6 +196,12 @@ Password profiles currently store the password as plaintext in `profiles.json` a
 Rules are stored on the profile in OpenSSH order and passed as `-L`, `-R`, and `-D` arguments on every connection. Empty rules and the normal shell mode are omitted from JSON; existing profiles remain readable.
 
 When forwards are present Line passes `-o ExitOnForwardFailure=yes`. A bind conflict or remote refusal names the failing rule as `forward i/n -L ... failed` while keeping OpenSSH's diagnostics. A forward-only profile opens no remote shell and requires at least one rule.
+
+### File Transfer
+
+`Ctrl+F` opens a transfer dialog for the selected connection. Choose Upload or Download, then enter the local and remote paths. Line runs the system `scp` client with the profile's authentication and jump chain, suspends the TUI so its progress meter is visible, and resumes it afterward. Cancelling with Ctrl-C stops the transfer process tree.
+
+The CLI exposes the same one-shot operation as `line upload <profile> <local> <remote>` and `line download <profile> <remote> <local>`. Transfers are recursive (`scp -r`), so directories work as well as files.
 
 ## OpenSSH Behavior
 

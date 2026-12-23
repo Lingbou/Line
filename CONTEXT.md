@@ -32,6 +32,11 @@ A connection run with OpenSSH `-N`, keeping its port forwards and opening no
 remote shell.
 _Avoid_: Headless mode, background mode
 
+**File Transfer**:
+A one-shot upload or download of a local path through a saved profile, reusing
+its authentication and jump chain.
+_Avoid_: Sync, mount
+
 **Platform Target**:
 An operating system and CPU architecture supported by a release artifact.
 _Avoid_: Build, port

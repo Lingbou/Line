@@ -105,6 +105,20 @@ fn failed_session_message_names_a_saved_connection_hop() {
 }
 
 #[test]
+fn transfer_failure_keeps_diagnostics() {
+    let result = SessionResult {
+        exit_code: Some(1),
+        signal: None,
+        stderr_tail: "scp: /tmp/missing: No such file or directory\n".into(),
+    };
+
+    assert_eq!(
+        transfer_failure(&result),
+        "scp exited with code 1\n\nscp: /tmp/missing: No such file or directory"
+    );
+}
+
+#[test]
 fn failed_session_message_names_the_failing_forward_rule() {
     let mut profile = failure_profile(Vec::new());
     profile.forwards = vec![
@@ -138,7 +152,10 @@ fn failed_session_message_ignores_a_hop_that_only_shares_a_prefix() {
     );
 }
 
-use super::{path::common_prefix, session::session_failure};
+use super::{
+    path::common_prefix,
+    session::{session_failure, transfer_failure},
+};
 
 #[cfg(unix)]
 mod explicit_key_import {

@@ -14,6 +14,7 @@ mod linux {
     use line::config::{
         AuthMethod, ConfigStore, JumpHop, PortForward, Profile, ProfileHop, Profiles,
     };
+    use line::ssh::{SshRunner, TransferDirection};
     use tempfile::TempDir;
 
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -155,6 +156,63 @@ mod linux {
     }
 
     #[test]
+    fn line_transfers_files_both_directions_through_a_jump_host() {
+        let Some(fixture) = Fixture::start_with_target_command(&workspace(), 1, false) else {
+            return;
+        };
+        let runner = SshRunner::new(&fixture.line_root).expect("runner");
+        let profiles = ConfigStore::at(&fixture.line_root)
+            .load()
+            .expect("load profiles");
+        let profile = profiles.by_id("target").expect("target profile").clone();
+        let remote_path = "/tmp/line-upload.txt";
+
+        let upload_path = fixture._temp.path().join("upload.txt");
+        fs::write(&upload_path, b"uploaded through jump\n").expect("write upload");
+        let upload = runner
+            .transfer(
+                &profile,
+                TransferDirection::Upload,
+                &upload_path,
+                remote_path,
+            )
+            .expect("upload invocation");
+        assert!(
+            upload.success(),
+            "upload failed: {:?}\n{}",
+            upload.exit_code,
+            upload.stderr_tail
+        );
+
+        let remote = Command::new("docker")
+            .args(["exec", &fixture.target_name, "cat", remote_path])
+            .output()
+            .expect("read remote file");
+        assert!(remote.status.success());
+        assert_eq!(remote.stdout, b"uploaded through jump\n");
+
+        let download_path = fixture._temp.path().join("download.txt");
+        let download = runner
+            .transfer(
+                &profile,
+                TransferDirection::Download,
+                &download_path,
+                remote_path,
+            )
+            .expect("download invocation");
+        assert!(
+            download.success(),
+            "download failed: {:?}\n{}",
+            download.exit_code,
+            download.stderr_tail
+        );
+        assert_eq!(
+            fs::read(&download_path).expect("read download"),
+            b"uploaded through jump\n"
+        );
+    }
+
+    #[test]
     fn line_names_a_local_forward_that_cannot_bind() {
         let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
             return;
@@ -277,6 +335,14 @@ mod linux {
 
     impl Fixture {
         fn start(workspace: &Path, hops: usize) -> Option<Self> {
+            Self::start_with_target_command(workspace, hops, true)
+        }
+
+        fn start_with_target_command(
+            workspace: &Path,
+            hops: usize,
+            target_force_command: bool,
+        ) -> Option<Self> {
             if !docker_usable() {
                 eprintln!("skipping containerized ProxyJump test: Docker is unavailable");
                 return None;
@@ -339,7 +405,7 @@ mod linux {
                 &image,
                 None,
                 &authorized_keys,
-                true,
+                target_force_command,
             ));
             wait_for_port(host_port);
 

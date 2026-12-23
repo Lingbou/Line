@@ -1,10 +1,11 @@
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::ExitCode;
 
 use unicode_width::UnicodeWidthStr;
 
 use line::config::{AuthMethod, ConfigStore, Profile, profile_names_equal};
-use line::ssh::SshRunner;
+use line::ssh::{SshRunner, TransferDirection};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -14,6 +15,12 @@ enum CliCommand {
     Version,
     List,
     Connect(String),
+    Transfer {
+        direction: TransferDirection,
+        profile: String,
+        local: String,
+        remote: String,
+    },
 }
 
 pub(crate) fn handle_cli_args(args: &[OsString]) -> Option<ExitCode> {
@@ -44,6 +51,12 @@ pub(crate) fn handle_cli_args(args: &[OsString]) -> Option<ExitCode> {
             }
         },
         CliCommand::Connect(name) => Some(direct_connect(&name)),
+        CliCommand::Transfer {
+            direction,
+            profile,
+            local,
+            remote,
+        } => Some(direct_transfer(direction, &profile, &local, &remote)),
     }
 }
 
@@ -60,6 +73,29 @@ fn parse_args(args: &[OsString]) -> Result<Option<CliCommand>, String> {
         };
     }
 
+    if first == "upload" || first == "download" {
+        if args.len() != 5 {
+            return Err(format!(
+                "usage: line {} <NAME> <{}> <{}>",
+                first.to_string_lossy(),
+                if first == "upload" { "LOCAL" } else { "REMOTE" },
+                if first == "upload" { "REMOTE" } else { "LOCAL" },
+            ));
+        }
+        let profile = os_to_string(&args[2])?;
+        let remote = os_to_string(&args[if first == "upload" { 4 } else { 3 }])?;
+        let local = os_to_string(&args[if first == "upload" { 3 } else { 4 }])?;
+        return Ok(Some(CliCommand::Transfer {
+            direction: if first == "upload" {
+                TransferDirection::Upload
+            } else {
+                TransferDirection::Download
+            },
+            profile,
+            local,
+            remote,
+        }));
+    }
     if is_option(first, "-h", "--help") {
         return exactly_one_argument(args, CliCommand::Help);
     }
@@ -97,7 +133,7 @@ fn os_to_string(value: &OsStr) -> Result<String, String> {
     value
         .to_str()
         .map(str::to_owned)
-        .ok_or_else(|| "connection name is not valid UTF-8".to_owned())
+        .ok_or_else(|| "argument is not valid UTF-8".to_owned())
 }
 
 fn open_store() -> Result<ConfigStore, String> {
@@ -119,6 +155,8 @@ USAGE:
     line                          Launch interactive TUI
     line <NAME>                   Connect directly to a saved server
     line -- <NAME>                Connect to a name beginning with '-'
+    line upload <NAME> <LOCAL> <REMOTE>    Upload a local path to a saved server
+    line download <NAME> <REMOTE> <LOCAL>  Download a remote path from a saved server
     line -l, --list               List saved connection profiles
     line -v, --version            Print version information
     line -h, --help               Print this help message
@@ -129,6 +167,7 @@ TUI SHORTCUTS:
     Ctrl+T                        Add new connection
     Ctrl+E                        Edit selected connection
     Ctrl+D                        Delete selected connection
+    Ctrl+F                        Transfer a file to / from selected server
     Ctrl+C                        Quit
     Esc                           Clear filter / dismiss modal"
     );
@@ -285,18 +324,65 @@ fn direct_connect(name: &str) -> ExitCode {
                     profile.forwards[index].summary()
                 );
             }
-            if let Some(code) = result.exit_code {
-                ExitCode::from(code as u8)
-            } else if let Some(signal) = result.signal {
-                ExitCode::from((128 + signal) as u8)
-            } else {
-                ExitCode::SUCCESS
-            }
+            result_exit_code(&result)
         }
         Err(err) => {
             eprintln!("line: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn direct_transfer(
+    direction: TransferDirection,
+    name: &str,
+    local: &str,
+    remote: &str,
+) -> ExitCode {
+    let store = match open_store() {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("line: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profiles = match load_profiles(&store) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            eprintln!("line: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let profile = match find_profile(&profiles, name) {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("line: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runner = match SshRunner::new(store.root()) {
+        Ok(runner) => runner,
+        Err(error) => {
+            eprintln!("line: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runner.transfer(profile, direction, Path::new(local), remote) {
+        Ok(result) => result_exit_code(&result),
+        Err(error) => {
+            eprintln!("line: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn result_exit_code(result: &line::ssh::SessionResult) -> ExitCode {
+    if let Some(code) = result.exit_code {
+        ExitCode::from(code as u8)
+    } else if let Some(signal) = result.signal {
+        ExitCode::from((128 + signal) as u8)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -393,6 +479,38 @@ mod tests {
             parse_args(&args(&["line", "--", "-production"])),
             Ok(Some(CliCommand::Connect("-production".into())))
         );
+        assert_eq!(
+            parse_args(&args(&[
+                "line",
+                "upload",
+                "prod",
+                "local.txt",
+                "/tmp/remote.txt"
+            ])),
+            Ok(Some(CliCommand::Transfer {
+                direction: TransferDirection::Upload,
+                profile: "prod".into(),
+                local: "local.txt".into(),
+                remote: "/tmp/remote.txt".into(),
+            }))
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "line",
+                "download",
+                "prod",
+                "/tmp/remote.txt",
+                "local.txt"
+            ])),
+            Ok(Some(CliCommand::Transfer {
+                direction: TransferDirection::Download,
+                profile: "prod".into(),
+                local: "local.txt".into(),
+                remote: "/tmp/remote.txt".into(),
+            }))
+        );
+        assert!(parse_args(&args(&["line", "upload", "prod"])).is_err());
+        assert!(parse_args(&args(&["line", "download", "prod", "a", "b", "c"])).is_err());
         assert!(parse_args(&args(&["line", "--list", "extra"])).is_err());
         assert!(parse_args(&args(&["line", "production", "extra"])).is_err());
         assert!(parse_args(&args(&["line", "--"])).is_err());

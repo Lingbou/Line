@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::config::{AuthMethod, Profile};
 
 use super::{
-    AuthDraft, FormField, FormState, KeyChoice, KeySource, MouseRegions, Screen,
+    AuthDraft, FormField, FormState, KeyChoice, KeySource, MouseRegions, Screen, TransferState,
     helpers::{next_default_name, path_to_string},
 };
 
@@ -17,6 +17,7 @@ pub struct App {
     pub(super) screen: Screen,
     pub(super) form: Option<FormState>,
     pub(super) form_conflict: bool,
+    pub(super) transfer: Option<TransferState>,
     pub(super) delete_target: Option<usize>,
     pub(super) delete_key_target: Option<PathBuf>,
     pub(super) error_message: Option<String>,
@@ -56,6 +57,7 @@ impl App {
             screen: Screen::Browse,
             form: None,
             form_conflict: false,
+            transfer: None,
             delete_target: None,
             delete_key_target: None,
             error_message: None,

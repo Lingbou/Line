@@ -50,6 +50,9 @@ impl App {
                 MouseTarget::Delete => {
                     self.begin_delete();
                 }
+                MouseTarget::Transfer => {
+                    self.begin_transfer();
+                }
                 _ => {}
             },
             Screen::Form => match target {
@@ -97,6 +100,16 @@ impl App {
                     self.form_conflict = false;
                     self.screen = Screen::Browse;
                 }
+                _ => {}
+            },
+            Screen::Transfer => match target {
+                MouseTarget::TransferField(field) => {
+                    if let Some(state) = self.transfer.as_mut() {
+                        state.set_field(field);
+                    }
+                }
+                MouseTarget::TransferSubmit => return self.submit_transfer(),
+                MouseTarget::TransferCancel => self.cancel_transfer(),
                 _ => {}
             },
             Screen::ConfirmDelete => match target {

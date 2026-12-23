@@ -29,6 +29,108 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 }
 
 #[test]
+fn ctrl_f_opens_transfer_for_the_selected_profile() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    let action = app.handle_key(key(KeyCode::Char('f'), KeyModifiers::CONTROL));
+
+    assert_eq!(action, AppAction::None);
+    assert_eq!(app.screen(), Screen::Transfer);
+    let state = app.transfer().expect("transfer state");
+    assert_eq!(state.profile_id, "1");
+    assert_eq!(state.profile_name, "one");
+    assert_eq!(state.direction, crate::ssh::TransferDirection::Upload);
+    assert_eq!(state.field, TransferField::LocalPath);
+}
+
+#[test]
+fn transfer_dialog_switches_direction_and_submits_paths() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.begin_transfer();
+    {
+        let state = app.transfer.as_mut().expect("transfer state");
+        state.local_path = "local.txt".into();
+        state.remote_path = "/tmp/remote.txt".into();
+    }
+
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.transfer().unwrap().field, TransferField::Direction);
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE));
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(matches!(
+        action,
+        AppAction::Transfer(TransferRequest {
+            profile_id,
+            direction: crate::ssh::TransferDirection::Download,
+            local_path,
+            remote_path,
+        }) if profile_id == "1" && local_path == "local.txt" && remote_path == "/tmp/remote.txt"
+    ));
+}
+
+#[test]
+fn transfer_dialog_rejects_missing_and_unsafe_paths() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.begin_transfer();
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.transfer().unwrap().error.as_deref(),
+        Some("Local path cannot be empty")
+    );
+
+    app.transfer.as_mut().unwrap().local_path = "-local".into();
+    app.transfer.as_mut().unwrap().remote_path = "/tmp/remote".into();
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.transfer().unwrap().error.as_deref(),
+        Some("Local path cannot begin with '-'")
+    );
+
+    app.transfer.as_mut().unwrap().local_path = "local".into();
+    app.transfer.as_mut().unwrap().remote_path = String::new();
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.transfer().unwrap().error.as_deref(),
+        Some("Remote path cannot be empty")
+    );
+}
+
+#[test]
+fn transfer_modal_paste_and_outcomes_update_status() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.begin_transfer();
+    app.handle_event(Event::Paste("local.txt\n".into()));
+    assert_eq!(app.transfer().unwrap().local_path, "local.txt");
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("/tmp/remote.txt\n".into()));
+    assert_eq!(app.transfer().unwrap().remote_path, "/tmp/remote.txt");
+
+    app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.screen(), Screen::Browse);
+    assert!(app.transfer().is_none());
+
+    app.begin_transfer();
+    app.finish_transfer(crate::ssh::TransferDirection::Upload);
+    assert_eq!(app.screen(), Screen::Browse);
+    assert_eq!(app.status_message(), Some("Upload complete"));
+
+    app.begin_transfer();
+    app.finish_transfer_cancelled();
+    assert_eq!(app.status_message(), Some("Transfer cancelled"));
+}
+
+#[test]
 fn browse_shortcuts_open_forms_and_connect() {
     let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
     assert!(matches!(

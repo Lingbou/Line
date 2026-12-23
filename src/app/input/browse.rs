@@ -29,6 +29,9 @@ impl App {
             KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.begin_delete();
             }
+            KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.begin_transfer();
+            }
             KeyCode::Backspace
                 if key
                     .modifiers

@@ -57,6 +57,11 @@ pub(crate) trait Platform: Send + Sync {
         PathBuf::from("ssh-keygen")
     }
 
+    /// The `scp` client shipped with the same OpenSSH installation as `ssh`.
+    fn scp_program(&self) -> PathBuf {
+        PathBuf::from("scp")
+    }
+
     /// The administrator's OpenSSH client policy.
     ///
     /// Both platforms install it at the same path; when it is missing Line

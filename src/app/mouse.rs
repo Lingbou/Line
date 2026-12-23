@@ -1,4 +1,4 @@
-use super::FormField;
+use super::{FormField, TransferField};
 
 /// A target rectangle used by the renderer for mouse hit testing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8,6 +8,10 @@ pub enum MouseTarget {
     Add,
     Edit,
     Delete,
+    Transfer,
+    TransferField(TransferField),
+    TransferSubmit,
+    TransferCancel,
     Save,
     Cancel,
     Confirm,

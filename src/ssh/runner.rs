@@ -13,7 +13,7 @@ use super::process::{
     collect_stderr, destination, prepare_line_directory, resolve_path, session_result,
     spawn_stderr_reader, wait_for_child,
 };
-use super::{CONNECT_TIMEOUT_SECONDS, SessionResult, SshError};
+use super::{CONNECT_TIMEOUT_SECONDS, SessionResult, SshError, TransferDirection};
 
 /// A configured OpenSSH launcher.
 ///
@@ -25,6 +25,7 @@ pub struct SshRunner {
     pub(super) line_dir: PathBuf,
     ssh_program: PathBuf,
     pub(super) ssh_keygen_program: PathBuf,
+    scp_program: PathBuf,
     askpass_program: PathBuf,
     probe_version: bool,
     forward_stderr: bool,
@@ -40,6 +41,7 @@ impl SshRunner {
             line_dir: line_dir.into(),
             ssh_program: platform.ssh_program(),
             ssh_keygen_program: platform.ssh_keygen_program(),
+            scp_program: platform.scp_program(),
             askpass_program,
             probe_version: true,
             forward_stderr: true,
@@ -60,6 +62,7 @@ impl SshRunner {
             line_dir: line_dir.into(),
             ssh_program: ssh_program.into(),
             ssh_keygen_program: ssh_keygen_program.into(),
+            scp_program: PathBuf::from("scp"),
             askpass_program: askpass_program.into(),
             probe_version: false,
             forward_stderr: false,
@@ -81,6 +84,77 @@ impl SshRunner {
         cancel: &AtomicBool,
     ) -> Result<SessionResult, SshError> {
         self.connect_inner(profile, Some(cancel))
+    }
+
+    /// Transfer a local path to or from a saved connection with the system
+    /// `scp` client, using the same authentication and jump-chain settings as
+    /// an SSH session.
+    pub fn transfer(
+        &self,
+        profile: &Profile,
+        direction: TransferDirection,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> Result<SessionResult, SshError> {
+        self.transfer_inner(profile, direction, local_path, remote_path, None)
+    }
+
+    /// Transfer while observing a process-wide shutdown flag, matching
+    /// [`Self::connect_with_cancel`].
+    pub fn transfer_with_cancel(
+        &self,
+        profile: &Profile,
+        direction: TransferDirection,
+        local_path: &Path,
+        remote_path: &str,
+        cancel: &AtomicBool,
+    ) -> Result<SessionResult, SshError> {
+        self.transfer_inner(profile, direction, local_path, remote_path, Some(cancel))
+    }
+
+    fn transfer_inner(
+        &self,
+        profile: &Profile,
+        direction: TransferDirection,
+        local_path: &Path,
+        remote_path: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<SessionResult, SshError> {
+        profile.validate()?;
+        if matches!(profile.auth, AuthMethod::Password { .. })
+            && !platform::current().supports_saved_passwords()
+        {
+            return Err(SshError::SavedPasswordsUnsupported);
+        }
+        if self.probe_version && matches!(profile.auth, AuthMethod::Password { .. }) {
+            ensure_supported_openssh(&self.ssh_program)?;
+        }
+        validate_transfer_paths(local_path, remote_path)?;
+        prepare_line_directory(&self.line_dir)?;
+
+        let mut command = Command::new(&self.scp_program);
+        self.configure_scp_command(&mut command, profile, direction, local_path, remote_path)?;
+        command.stdin(Stdio::inherit());
+        command.stdout(Stdio::inherit());
+        command.stderr(Stdio::piped());
+
+        platform::current().reset_child_signals(&mut command);
+        let _interrupt_guard = platform::current().install_interrupt_guard();
+        let mut child = spawn_openssh(&mut command)?;
+        let stderr = child
+            .stderr
+            .take()
+            .expect("stderr was configured as piped before spawning scp");
+        let reader = spawn_stderr_reader(stderr, self.forward_stderr);
+
+        let (status, cancelled) = wait_for_child(&mut child, cancel)?;
+        let stderr_tail = if cancelled {
+            drop(reader);
+            String::new()
+        } else {
+            collect_stderr(reader)?
+        };
+        Ok(session_result(status, stderr_tail))
     }
 
     fn connect_inner(
@@ -121,23 +195,7 @@ impl SshRunner {
         platform::current().reset_child_signals(&mut command);
         let _interrupt_guard = platform::current().install_interrupt_guard();
 
-        let mut child = {
-            let mut attempts = 0;
-            loop {
-                match command.spawn() {
-                    Ok(child) => break child,
-                    Err(err)
-                        if attempts < 10
-                            && (err.kind() == std::io::ErrorKind::ExecutableFileBusy
-                                || err.raw_os_error() == Some(26)) =>
-                    {
-                        attempts += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    Err(err) => return Err(SshError::Spawn(err)),
-                }
-            }
-        };
+        let mut child = spawn_openssh(&mut command)?;
         let stderr = child
             .stderr
             .take()
@@ -290,16 +348,68 @@ impl SshRunner {
     }
 
     fn configure_command(&self, command: &mut Command, profile: &Profile) -> Result<(), SshError> {
-        let known_hosts = self.line_dir.join("known_hosts");
-        let destination = destination(profile);
-        let jump_chain = self.resolve_jump_chain(profile)?;
+        let invocation = self.prepare_invocation(profile)?;
+        self.apply_connection_options(command, profile, &invocation, "-p");
+        if !profile.forward_only {
+            command.arg("-tt");
+        }
+        if !profile.forwards.is_empty() {
+            command.arg("-o").arg("ExitOnForwardFailure=yes");
+            for forward in &profile.forwards {
+                command.arg(forward.flag()).arg(forward.openssh_spec());
+            }
+        }
+        if profile.forward_only {
+            command.arg("-N");
+        }
 
-        // An explicit system config prevents ~/.ssh/config from changing what
-        // a profile means while retaining Linux distribution/administrator
-        // policy. The known-hosts overrides below remain Line-owned.
+        // End option parsing before accepting a host read from a JSON profile.
+        command.arg("--").arg(destination(profile));
+        Ok(())
+    }
+
+    fn configure_scp_command(
+        &self,
+        command: &mut Command,
+        profile: &Profile,
+        direction: TransferDirection,
+        local_path: &Path,
+        remote_path: &str,
+    ) -> Result<(), SshError> {
+        let invocation = self.prepare_invocation(profile)?;
+        self.apply_connection_options(command, profile, &invocation, "-P");
+        command.arg("-r");
+        let remote = scp_remote(profile, remote_path);
+        match direction {
+            TransferDirection::Upload => {
+                command.arg(local_path).arg(&remote);
+            }
+            TransferDirection::Download => {
+                command.arg(&remote).arg(local_path);
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare_invocation(&self, profile: &Profile) -> Result<OpenSshInvocation, SshError> {
         let platform = platform::current();
-        let system_config = platform.system_ssh_config();
-        let null_device = platform.null_device();
+        Ok(OpenSshInvocation {
+            system_config: platform.system_ssh_config(),
+            null_device: platform.null_device(),
+            known_hosts: self.line_dir.join("known_hosts"),
+            jump_chain: self.resolve_jump_chain(profile)?,
+        })
+    }
+
+    /// Options shared by `ssh` and `scp`: the system config, Line-owned
+    /// known-hosts policy, jump chain, and authentication.
+    fn apply_connection_options(
+        &self,
+        command: &mut Command,
+        profile: &Profile,
+        invocation: &OpenSshInvocation,
+        port_flag: &str,
+    ) {
         command
             // Keep local OpenSSH diagnostics stable for post-session error
             // classification. LC_MESSAGES is much narrower than LC_ALL, so if
@@ -310,13 +420,19 @@ impl SshRunner {
             .env("LC_MESSAGES", "C")
             .env("LANGUAGE", "C")
             .arg("-F")
-            .arg(&system_config)
+            .arg(&invocation.system_config)
             .arg("-o")
             .arg(format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"))
             .arg("-o")
-            .arg(format!("UserKnownHostsFile={}", known_hosts.display()))
+            .arg(format!(
+                "UserKnownHostsFile={}",
+                invocation.known_hosts.display()
+            ))
             .arg("-o")
-            .arg(format!("GlobalKnownHostsFile={}", null_device.display()))
+            .arg(format!(
+                "GlobalKnownHostsFile={}",
+                invocation.null_device.display()
+            ))
             .arg("-o")
             .arg("StrictHostKeyChecking=accept-new")
             .arg("-o")
@@ -326,27 +442,20 @@ impl SshRunner {
             // keeps authentication, network, and changed-host-key failures.
             .arg("LogLevel=ERROR")
             .arg("-o")
-            .arg("ConnectionAttempts=1");
-        if !profile.forward_only {
-            command.arg("-tt");
-        }
-        command.arg("-p").arg(profile.port.to_string());
+            .arg("ConnectionAttempts=1")
+            .arg(port_flag)
+            .arg(profile.port.to_string());
 
-        if !jump_chain.is_empty() {
+        if !invocation.jump_chain.is_empty() {
             command.arg("-o").arg(format!(
                 "ProxyCommand={}",
-                self.proxy_command(&jump_chain, &system_config, &null_device, &known_hosts)
+                self.proxy_command(
+                    &invocation.jump_chain,
+                    &invocation.system_config,
+                    &invocation.null_device,
+                    &invocation.known_hosts
+                )
             ));
-        }
-
-        if !profile.forwards.is_empty() {
-            command.arg("-o").arg("ExitOnForwardFailure=yes");
-            for forward in &profile.forwards {
-                command.arg(forward.flag()).arg(forward.openssh_spec());
-            }
-        }
-        if profile.forward_only {
-            command.arg("-N");
         }
 
         match &profile.auth {
@@ -414,10 +523,6 @@ impl SshRunner {
                     );
             }
         }
-
-        // End option parsing before accepting a host read from a JSON profile.
-        command.arg("--").arg(destination);
-        Ok(())
     }
 
     /// Resolve every hop against the saved profiles before OpenSSH runs.
@@ -480,6 +585,75 @@ impl SshRunner {
 struct ResolvedHop {
     endpoint: EndpointHop,
     auth: AuthMethod,
+}
+
+struct OpenSshInvocation {
+    system_config: PathBuf,
+    null_device: PathBuf,
+    known_hosts: PathBuf,
+    jump_chain: Vec<ResolvedHop>,
+}
+
+fn spawn_openssh(command: &mut Command) -> Result<std::process::Child, SshError> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err)
+                if attempts < 10
+                    && (err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        || err.raw_os_error() == Some(26)) =>
+            {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => return Err(SshError::Spawn(err)),
+        }
+    }
+}
+
+fn validate_transfer_paths(local_path: &Path, remote_path: &str) -> Result<(), SshError> {
+    let local = local_path.to_string_lossy();
+    if local.trim().is_empty() {
+        return Err(SshError::InvalidTransferPath(
+            "local path cannot be empty".into(),
+        ));
+    }
+    if local.starts_with('-') {
+        return Err(SshError::InvalidTransferPath(
+            "local path cannot begin with '-'".into(),
+        ));
+    }
+    if local.chars().any(char::is_control) {
+        return Err(SshError::InvalidTransferPath(
+            "local path cannot contain control characters".into(),
+        ));
+    }
+    if remote_path.trim().is_empty() {
+        return Err(SshError::InvalidTransferPath(
+            "remote path cannot be empty".into(),
+        ));
+    }
+    if remote_path.chars().any(char::is_control) {
+        return Err(SshError::InvalidTransferPath(
+            "remote path cannot contain control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn scp_remote(profile: &Profile, remote_path: &str) -> String {
+    let host = profile.host.trim();
+    let host = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    format!("{}@{}:{}", profile.username.trim(), host, remote_path)
 }
 
 fn shell_quote(value: &str) -> String {
@@ -823,6 +997,181 @@ mod tests {
 
         assert!(matches!(error, SshError::InvalidProfile(_)), "{error:?}");
         assert!(!record.exists(), "ssh must not run with an invalid forward");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scp_receives_same_connection_options_without_shell_flags() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            printf '%s\n' "$@" > "$RECORD"
+            exit 0
+            "#,
+        );
+        let line_dir = dir.path().join("line");
+        let mut runner = SshRunner::for_test(&line_dir, "/bin/false", "ssh-keygen", "/bin/false");
+        runner.scp_program = fake;
+        let mut target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+        target.jump_chain = vec![JumpHop::endpoint(
+            Some("root".into()),
+            "124.222.134.112",
+            22,
+        )];
+        target.forwards = vec![crate::config::PortForward::dynamic(None, 1080)];
+        target.forward_only = true;
+
+        runner
+            .transfer(
+                &target,
+                TransferDirection::Upload,
+                Path::new("local.txt"),
+                "remote.txt",
+            )
+            .expect("upload invocation");
+        let upload: Vec<String> = fs::read_to_string(&record)
+            .expect("recorded upload args")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(upload.windows(2).any(|pair| pair == ["-P", "2222"]));
+        assert!(upload.contains(&"-r".to_owned()));
+        assert!(
+            !upload
+                .windows(2)
+                .any(|pair| pair == ["-o", "ExitOnForwardFailure=yes"])
+        );
+        assert!(!upload.contains(&"-tt".to_owned()), "{upload:?}");
+        assert!(!upload.contains(&"-N".to_owned()), "{upload:?}");
+        assert!(!upload.contains(&"-L".to_owned()), "{upload:?}");
+        assert!(!upload.contains(&"-D".to_owned()), "{upload:?}");
+        assert!(upload.iter().any(|arg| arg.starts_with("ProxyCommand=")));
+        assert!(upload.iter().any(|arg| arg.contains("keys/Example/key")));
+        let tail = &upload[upload.len() - 2..];
+        assert_eq!(tail, ["local.txt", "alice@example.com:remote.txt"]);
+
+        runner
+            .transfer(
+                &target,
+                TransferDirection::Download,
+                Path::new("downloaded.txt"),
+                "remote.txt",
+            )
+            .expect("download invocation");
+        let download: Vec<String> = fs::read_to_string(&record)
+            .expect("recorded download args")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let tail = &download[download.len() - 2..];
+        assert_eq!(tail, ["alice@example.com:remote.txt", "downloaded.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transfer_rejects_bad_paths_before_spawning_scp() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(&dir, &record, "exit 0");
+        let line_dir = dir.path().join("line");
+        let mut runner = SshRunner::for_test(&line_dir, "/bin/false", "ssh-keygen", "/bin/false");
+        runner.scp_program = fake;
+        let target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+
+        for (local, remote) in [
+            ("", "remote.txt"),
+            ("-local.txt", "remote.txt"),
+            ("local.txt", ""),
+            ("local.txt", "bad\npath"),
+        ] {
+            let error = runner
+                .transfer(&target, TransferDirection::Upload, Path::new(local), remote)
+                .expect_err("invalid path");
+            assert!(
+                matches!(error, SshError::InvalidTransferPath(_)),
+                "{error:?}"
+            );
+        }
+        assert!(!record.exists(), "scp must not run with invalid paths");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_transfer_terminates_its_process_tree() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            printf '%s\n' "$$" > "$RECORD"
+            sleep 30 &
+            printf '%s\n' "$!" >> "$RECORD"
+            wait
+            "#,
+        );
+        let line_dir = dir.path().join("line");
+        let mut runner = SshRunner::for_test(&line_dir, "/bin/false", "ssh-keygen", "/bin/false");
+        runner.scp_program = fake;
+        let target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let handle = std::thread::spawn(move || {
+            runner.transfer_with_cancel(
+                &target,
+                TransferDirection::Upload,
+                Path::new("local.txt"),
+                "remote.txt",
+                &worker_cancel,
+            )
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !record.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(record.exists(), "fake scp did not start");
+        let pids: Vec<i32> = fs::read_to_string(&record)
+            .expect("recorded pids")
+            .lines()
+            .filter_map(|line| line.parse().ok())
+            .collect();
+        assert_eq!(pids.len(), 2, "expected shell and sleep pids");
+
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let result = handle
+            .join()
+            .expect("transfer thread")
+            .expect("transfer outcome");
+        assert!(!result.success());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let alive: Vec<i32> = pids
+                .iter()
+                .copied()
+                .filter(|pid| unsafe { libc::kill(*pid, 0) } == 0)
+                .collect();
+            if alive.is_empty() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("cancelled transfer left processes alive: {alive:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     #[cfg(unix)]

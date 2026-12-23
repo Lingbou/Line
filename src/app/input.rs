@@ -8,6 +8,7 @@ mod form;
 mod keys;
 mod mouse;
 mod text;
+mod transfer;
 
 impl App {
     pub fn handle_event(&mut self, event: Event) -> AppAction {
@@ -35,6 +36,7 @@ impl App {
         match self.screen {
             Screen::Browse => self.handle_browse_key(key),
             Screen::Form => self.handle_form_key(key),
+            Screen::Transfer => self.handle_transfer_key(key),
             Screen::ConfirmDelete | Screen::ConfirmDeleteKey => self.handle_confirm_key(key),
             Screen::Error => {
                 let limit = self.error_scroll_limit();

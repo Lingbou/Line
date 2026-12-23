@@ -5,12 +5,13 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
+use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, MouseRegions, MouseTarget};
+use crate::app::{App, MouseRegions, MouseTarget, TransferField};
 
 use super::{
-    helpers::{ButtonTone, draw_button, inset, modal_rect, truncate},
-    theme::{BORDER, MUTED, SURFACE, TEXT},
+    helpers::{ButtonTone, draw_button, input_window, inset, modal_rect, truncate},
+    theme::{ACCENT_2, BORDER, DANGER, MUTED, SURFACE, SURFACE_2, TEXT},
 };
 
 pub(super) fn draw_delete_modal(
@@ -126,6 +127,175 @@ fn draw_confirmation(
         buttons[1].width,
         buttons[1].height,
         MouseTarget::Cancel,
+    );
+}
+
+pub(super) fn draw_transfer_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    regions: &mut MouseRegions,
+) {
+    let Some(state) = app.transfer() else {
+        return;
+    };
+    let modal = modal_rect(area, 66, 16);
+    frame.render_widget(Clear, modal);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(BORDER))
+            .title(Span::styled(
+                " Transfer file ",
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ))
+            .style(Style::default().bg(SURFACE)),
+        modal,
+    );
+    let inner = inset(modal, 2, 1);
+    if inner.width == 0 || inner.height < 12 {
+        return;
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Connection  ", Style::default().fg(MUTED)),
+            Span::styled(
+                truncate(&state.profile_name, inner.width.saturating_sub(12) as usize),
+                Style::default().fg(TEXT).add_modifier(Modifier::BOLD),
+            ),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    let direction_y = inner.y + 2;
+    let active_direction = state.field == TransferField::Direction;
+    let direction_style = if active_direction {
+        Style::default().fg(ACCENT_2)
+    } else {
+        Style::default().fg(TEXT)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Direction  ", Style::default().fg(MUTED)),
+            Span::styled(format!("‹ {} ›", state.direction.label()), direction_style),
+        ])),
+        Rect::new(inner.x, direction_y, inner.width, 1),
+    );
+    regions.add(
+        inner.x,
+        direction_y,
+        inner.width,
+        1,
+        MouseTarget::TransferField(TransferField::Direction),
+    );
+
+    draw_transfer_field(
+        frame,
+        inner,
+        inner.y + 4,
+        "Local path",
+        &state.local_path,
+        state.field == TransferField::LocalPath,
+        state.cursor,
+        regions,
+        TransferField::LocalPath,
+    );
+    draw_transfer_field(
+        frame,
+        inner,
+        inner.y + 7,
+        "Remote path",
+        &state.remote_path,
+        state.field == TransferField::RemotePath,
+        state.cursor,
+        regions,
+        TransferField::RemotePath,
+    );
+
+    if let Some(error) = &state.error {
+        frame.render_widget(
+            Paragraph::new(truncate(error, inner.width as usize))
+                .style(Style::default().fg(DANGER)),
+            Rect::new(inner.x, inner.y + 10, inner.width, 1),
+        );
+    }
+
+    let actions_y = inner.bottom().saturating_sub(1);
+    let button_area = Rect::new(inner.x, actions_y, inner.width, 1);
+    let cancel_width = 14.min(button_area.width);
+    let submit_width = 18.min(button_area.width.saturating_sub(cancel_width + 1));
+    let gap = u16::from(button_area.width > cancel_width + submit_width);
+    let total = cancel_width + gap + submit_width;
+    let x = button_area.right().saturating_sub(total);
+    let cancel = Rect::new(x, actions_y, cancel_width, 1);
+    let submit = Rect::new(
+        cancel.right().saturating_add(gap),
+        actions_y,
+        submit_width,
+        1,
+    );
+    draw_button(frame, cancel, "Esc  Cancel", ButtonTone::Quiet);
+    draw_button(frame, submit, "Enter  Transfer", ButtonTone::Accent);
+    regions.add(
+        cancel.x,
+        cancel.y,
+        cancel.width,
+        cancel.height,
+        MouseTarget::TransferCancel,
+    );
+    regions.add(
+        submit.x,
+        submit.y,
+        submit.width,
+        submit.height,
+        MouseTarget::TransferSubmit,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_transfer_field(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    y: u16,
+    label: &str,
+    value: &str,
+    active: bool,
+    cursor: usize,
+    regions: &mut MouseRegions,
+    field: TransferField,
+) {
+    if y.saturating_add(1) >= inner.bottom() {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(Span::styled(label, Style::default().fg(MUTED))),
+        Rect::new(inner.x, y, inner.width, 1),
+    );
+    let input = Rect::new(inner.x, y + 1, inner.width, 1);
+    frame.render_widget(
+        Block::default().style(Style::default().bg(SURFACE_2)),
+        input,
+    );
+    let available = input.width.saturating_sub(2) as usize;
+    let (displayed, visible_cursor) = input_window(value, cursor, available);
+    frame.render_widget(
+        Paragraph::new(displayed.as_str()).style(Style::default().fg(TEXT)),
+        Rect::new(input.x + 1, input.y, available as u16, 1),
+    );
+    if active && input.width > 1 {
+        let prefix: String = displayed.chars().take(visible_cursor).collect();
+        let offset = UnicodeWidthStr::width(prefix.as_str())
+            .min(input.width.saturating_sub(2) as usize) as u16;
+        frame.set_cursor_position((input.x + 1 + offset, input.y));
+    }
+    regions.add(
+        inner.x,
+        y,
+        inner.width,
+        2,
+        MouseTarget::TransferField(field),
     );
 }
 

@@ -19,7 +19,7 @@ use crate::app::{App, MouseRegions, Screen};
 use self::{
     browse::draw_browse,
     form::draw_form_modal,
-    modals::{draw_delete_key_modal, draw_delete_modal, draw_error_modal},
+    modals::{draw_delete_key_modal, draw_delete_modal, draw_error_modal, draw_transfer_modal},
     theme::{ACCENT, CANVAS, MUTED, TEXT},
 };
 
@@ -35,10 +35,10 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
                 app.error_return_screen(),
                 Screen::Form | Screen::ConfirmDeleteKey
             );
-    let minimum_height = if matches!(app.screen(), Screen::Form) {
-        22
-    } else {
-        12
+    let minimum_height = match app.screen() {
+        Screen::Form => 22,
+        Screen::Transfer => 16,
+        _ => 12,
     };
     let terminal_too_small = area.width < 40 || area.height < minimum_height;
     app.set_terminal_too_small(terminal_too_small);
@@ -60,6 +60,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
 
     match app.screen() {
         Screen::Browse | Screen::Form => {}
+        Screen::Transfer => {
+            regions = MouseRegions::default();
+            dim_background(frame, area);
+            draw_transfer_modal(frame, area, app, &mut regions);
+        }
         Screen::ConfirmDelete => {
             regions = MouseRegions::default();
             dim_background(frame, area);

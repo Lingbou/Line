@@ -4,13 +4,14 @@ use std::{
 };
 
 use line::{
-    app::App,
+    app::{App, TransferRequest},
     config::{ConfigError, ConfigStore, JumpHop, Profile, Profiles},
     ssh::{SessionResult, SshRunner, is_host_key_changed},
 };
 
 use super::{
     DynError,
+    path::expand_tilde,
     persistence::{load_with_recovery, refresh_key_choices},
     terminal::{TuiSession, wait_for_terminal_line},
 };
@@ -94,6 +95,86 @@ pub(super) fn connect(
         let _ = refresh_key_choices(store, app);
     }
     Ok(())
+}
+
+/// Run a one-shot `scp` transfer with the TUI suspended. The child inherits the
+/// terminal so its progress meter is visible, and the TUI is resumed on every
+/// outcome, including failures and cancellation.
+pub(super) fn transfer(
+    store: &ConfigStore,
+    runner: &SshRunner,
+    terminal: &mut TuiSession,
+    app: &mut App,
+    request: TransferRequest,
+    shutdown: &AtomicBool,
+) -> Result<(), DynError> {
+    let latest = match store.load() {
+        Ok(profiles) => profiles,
+        Err(error) => return Err(Box::new(error)),
+    };
+    let Some(profile) = latest.by_id(&request.profile_id).cloned() else {
+        app.cancel_transfer();
+        app.set_error("Connection was removed by another line process");
+        return Ok(());
+    };
+    app.set_profiles(latest.profiles);
+    if let Some(index) = app
+        .profiles()
+        .iter()
+        .position(|item| item.id == request.profile_id)
+    {
+        app.select(index);
+    }
+    let local_path = match expand_tilde(&request.local_path) {
+        Ok(path) => path,
+        Err(error) => {
+            app.set_error(error);
+            return Ok(());
+        }
+    };
+
+    terminal.suspend()?;
+    let outcome = runner.transfer_with_cancel(
+        &profile,
+        request.direction,
+        &local_path,
+        &request.remote_path,
+        shutdown,
+    );
+    let resume = terminal.resume();
+    if let Err(error) = resume {
+        return Err(Box::new(error));
+    }
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(_error) if shutdown.load(Ordering::Relaxed) => return Ok(()),
+        Err(error) => return Err(Box::new(error)),
+    };
+    if shutdown.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    if outcome.interrupted() {
+        app.finish_transfer_cancelled();
+    } else if outcome.success() {
+        app.finish_transfer(request.direction);
+    } else {
+        app.set_error(transfer_failure(&outcome));
+    }
+    Ok(())
+}
+
+pub(super) fn transfer_failure(result: &SessionResult) -> String {
+    let status = match (result.exit_code, result.signal) {
+        (Some(code), _) => format!("scp exited with code {code}"),
+        (_, Some(signal)) => format!("scp was terminated by signal {signal}"),
+        _ => "scp ended without an exit status".to_owned(),
+    };
+    let diagnostics = result.stderr_tail.trim();
+    if diagnostics.is_empty() {
+        status
+    } else {
+        format!("{status}\n\n{diagnostics}")
+    }
 }
 
 fn confirm_host_key_replacement(

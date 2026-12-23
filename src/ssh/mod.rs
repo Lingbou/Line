@@ -55,16 +55,16 @@ pub enum SshError {
         source: io::Error,
     },
 
-    #[error("could not start ssh: {0}")]
+    #[error("could not start OpenSSH: {0}")]
     Spawn(#[source] io::Error),
 
-    #[error("could not wait for ssh: {0}")]
+    #[error("could not wait for OpenSSH: {0}")]
     Wait(#[source] io::Error),
 
-    #[error("could not read ssh diagnostics: {0}")]
+    #[error("could not read OpenSSH diagnostics: {0}")]
     ReadStderr(#[source] io::Error),
 
-    #[error("ssh diagnostics reader terminated unexpectedly")]
+    #[error("OpenSSH diagnostics reader terminated unexpectedly")]
     StderrReaderPanicked,
 
     #[error("could not start ssh-keygen: {0}")]
@@ -93,6 +93,9 @@ pub enum SshError {
     )]
     SavedPasswordsUnsupported,
 
+    #[error("invalid transfer path: {0}")]
+    InvalidTransferPath(String),
+
     #[error("could not read saved connections while resolving jump hops: {0}")]
     JumpProfiles(#[source] crate::config::ConfigError),
 
@@ -108,6 +111,31 @@ pub enum SshError {
         "saved connection \"{name}\" is used as a jump host but stores a password; jump hosts must authenticate with a key"
     )]
     PasswordJumpProfile { name: String },
+}
+
+/// Which direction a one-shot file transfer moves data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferDirection {
+    Upload,
+    Download,
+}
+
+impl TransferDirection {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Upload => "Upload",
+            Self::Download => "Download",
+        }
+    }
+
+    #[must_use]
+    pub const fn flipped(self) -> Self {
+        match self {
+            Self::Upload => Self::Download,
+            Self::Download => Self::Upload,
+        }
+    }
 }
 
 /// The observable outcome of an SSH child process.

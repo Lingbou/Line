@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{
-    App, AppAction, AuthDraft, FormField, KeySource, Screen,
+    App, AppAction, AuthDraft, FormField, KeySource, Screen, TransferField,
     helpers::{
         insert_char, insert_str, next_word_boundary, prev_word_boundary, remove_char,
         remove_char_range,
@@ -173,6 +173,24 @@ impl App {
     pub(super) fn handle_paste(&mut self, text: &str) -> AppAction {
         if self.screen == Screen::Browse {
             self.append_browse_query(text);
+            return AppAction::None;
+        }
+        if self.screen == Screen::Transfer {
+            if let Some(state) = self.transfer.as_mut()
+                && !matches!(state.field, TransferField::Direction)
+            {
+                let text = text
+                    .strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix('\n'))
+                    .or_else(|| text.strip_suffix('\r'))
+                    .unwrap_or(text);
+                let cursor = state.cursor;
+                if let Some(value) = state.current_text_mut() {
+                    insert_str(value, cursor, text);
+                }
+                state.cursor = cursor + text.chars().count();
+                state.error = None;
+            }
             return AppAction::None;
         }
         if self.screen != Screen::Form {

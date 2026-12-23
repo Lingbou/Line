@@ -22,7 +22,7 @@ use super::{
         delete_profile, load_with_recovery, maybe_recover_runtime_config, refresh_key_choices,
         save_profile,
     },
-    session::connect,
+    session::{connect, transfer},
     terminal::TuiSession,
 };
 
@@ -158,6 +158,9 @@ pub(crate) fn run() -> Result<(), DynError> {
             }
             AppAction::Connect(id) => {
                 connect(&store, &runner, &mut terminal, &mut app, &id, &shutdown)?;
+            }
+            AppAction::Transfer(request) => {
+                transfer(&store, &runner, &mut terminal, &mut app, request, &shutdown)?;
             }
         }
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
