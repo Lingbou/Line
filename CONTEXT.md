@@ -40,7 +40,8 @@ _Avoid_: Sync, mount
 **Health Check**:
 An explicit, user-triggered end-to-end OpenSSH probe of a saved profile. It
 uses the profile's authentication, host-key policy, and jump chain to run a
-harmless remote `exit 0` without opening a shell or forwarding ports.
+harmless remote `exit 0` without opening an interactive shell, allocating a
+PTY, or forwarding ports.
 _Avoid_: Ping, monitor, status poll
 
 **Platform Target**:

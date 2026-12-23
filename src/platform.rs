@@ -132,6 +132,38 @@ pub(crate) trait Platform: Send + Sync {
         }
     }
 
+    /// Put a one-shot background probe in its own process group on Unix.
+    ///
+    /// Interactive sessions must not use this: they need to stay in the
+    /// terminal's foreground process group so Ctrl-C reaches OpenSSH.
+    fn isolate_probe_process_group(&self, command: &mut Command) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            let _ = command;
+        }
+    }
+
+    /// Kill any descendants left in an isolated probe group after its root
+    /// exited. Live trees are already handled by [`Self::terminate_child_tree`].
+    fn terminate_probe_process_group(&self, root_pid: u32) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(root_pid as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            // Windows has no negative-PID process-group signal. A probe that
+            // is still running is terminated through `taskkill /T`; normal
+            // OpenSSH exit closes its helper processes itself.
+            let _ = root_pid;
+        }
+    }
+
     fn install_interrupt_guard(&self) -> InterruptGuard {
         #[cfg(unix)]
         {

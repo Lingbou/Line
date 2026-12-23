@@ -11,8 +11,8 @@ The probe invokes the system `ssh` client with `-T`, the profile's saved
 authentication, the Line-owned known-hosts policy, and the same resolved jump
 chain as a session. It omits `-tt`, `-N`, port-forwarding flags, and
 `ExitOnForwardFailure`, because a health check tests the connection itself
-rather than opening a shell or binding listeners. Running `exit 0` is portable
-across POSIX shells, cmd.exe, and PowerShell.
+rather than opening an interactive shell or binding listeners. Running
+`exit 0` is portable across POSIX shells, cmd.exe, and PowerShell.
 
 Checks run only after an explicit TUI action: `Ctrl+H` checks the selected
 profile, and `Ctrl+R` checks all profiles currently visible under the search
@@ -22,8 +22,9 @@ memory and are discarded when their profile changes or the process exits.
 Batches use at most four worker threads. Each profile has a 12-second hard
 deadline covering version probing, authentication setup, the remote command,
 and draining diagnostics, in addition to OpenSSH's existing 10-second
-connection timeout. A timed-out or cancelled worker terminates a live
-OpenSSH process tree, and a descendant holding an output pipe cannot keep the
+connection timeout. Unix probes run in an isolated process group so a
+timed-out or cancelled worker can terminate descendants even after the root
+OpenSSH process exits; a descendant holding an output pipe cannot keep the
 worker blocked past the deadline. `Esc` cancels an active batch before
 clearing a search filter, and quitting the application also cancels all
 workers.

@@ -590,6 +590,21 @@ fn narrow_connection_rows_keep_health_state_visible() {
 }
 
 #[test]
+fn dense_narrow_rows_keep_health_state_visible() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.finish_health_check("Production", crate::ssh::HealthStatus::Healthy);
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let text = rendered_text(&terminal);
+    assert!(text.contains("Production"), "{text}");
+    assert!(text.contains("HEALTHY"), "{text}");
+    assert!(text.contains("KEY"), "{text}");
+}
+
+#[test]
 fn responsive_layouts_render_at_supported_terminal_sizes() {
     for (width, height) in [(100, 32), (72, 24), (60, 24), (40, 22)] {
         let backend = TestBackend::new(width, height);

@@ -140,6 +140,18 @@ enum VersionGate {
     TimedOut,
 }
 
+/// Ensures a probe's whole process group is gone before the worker returns,
+/// even when the OpenSSH root exits before one of its descendants.
+struct ProbeProcessGroup {
+    root_pid: u32,
+}
+
+impl Drop for ProbeProcessGroup {
+    fn drop(&mut self) {
+        platform::current().terminate_probe_process_group(self.root_pid);
+    }
+}
+
 impl SshRunner {
     /// Check whether this profile can complete an authenticated OpenSSH
     /// session and execute a harmless remote `exit 0`.
@@ -259,9 +271,13 @@ impl SshRunner {
         // threads. Installing process-wide SIGINT/SIGQUIT dispositions there
         // would race with other workers and the TUI; the cancellation flag is
         // the single owner of lifecycle control for these probes.
+        platform::current().isolate_probe_process_group(&mut command);
         platform::current().reset_child_signals(&mut command);
 
         let mut child = spawn_openssh(&mut command)?;
+        let _process_group = ProbeProcessGroup {
+            root_pid: child.id(),
+        };
         let stderr = child
             .stderr
             .take()
@@ -298,9 +314,13 @@ impl SshRunner {
         probe.stdin(Stdio::null());
         probe.stdout(Stdio::piped());
         probe.stderr(Stdio::piped());
+        platform::current().isolate_probe_process_group(&mut probe);
         platform::current().reset_child_signals(&mut probe);
 
         let mut child = spawn_openssh(&mut probe)?;
+        let _process_group = ProbeProcessGroup {
+            root_pid: child.id(),
+        };
         let stdout = spawn_tail_stream(
             child
                 .stdout
@@ -666,13 +686,7 @@ mod unix_tests {
             "stderr holder kept the probe past its deadline"
         );
         wait_for_pids(&record, 1);
-        let pids = read_pids(&record);
-        for pid in &pids {
-            unsafe {
-                libc::kill(*pid, libc::SIGKILL);
-            }
-        }
-        assert_processes_exit(&pids);
+        assert_processes_exit(&read_pids(&record));
     }
 
     #[test]

@@ -209,7 +209,7 @@ The CLI exposes the same one-shot operation as `line upload <profile> <local> <r
 
 Press `Ctrl+H` to check the selected connection or `Ctrl+R` to check every connection currently visible under the search filter. Checks are never automatic and never run in the background.
 
-A check performs the same OpenSSH authentication, host-key policy, and jump chain as a real connection, then runs the harmless remote command `exit 0` with `-T`. It does not open a shell or bind port forwards. Results appear beside each connection as `HEALTHY`, `AUTH FAIL`, `TIMED OUT`, `UNREACHABLE`, `HOST KEY`, `FAILED`, or `CANCELLED`.
+A check performs the same OpenSSH authentication, host-key policy, and jump chain as a real connection, then runs the harmless remote command `exit 0` with `-T`. It does not open an interactive shell, allocate a PTY, or bind port forwards. Results appear beside each connection as `HEALTHY`, `AUTH FAIL`, `TIMED OUT`, `UNREACHABLE`, `HOST KEY`, `FAILED`, or `CANCELLED`.
 
 Line runs at most four checks concurrently and gives each profile a 12-second hard deadline. Press `Esc` while checks are running to cancel them. Results are kept only in memory and are discarded when a connection is edited or replaced.
 

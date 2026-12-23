@@ -113,6 +113,27 @@ fn draw_row(
 ) {
     let columns = Columns::new(area);
     let health = health_label(health);
+    let compact_health = columns.endpoint.is_none() && area.height == 1 && health.is_some();
+    let auth_column = if compact_health {
+        Rect::new(
+            columns.health.x.saturating_sub(6),
+            area.y,
+            columns.auth.width,
+            1,
+        )
+    } else {
+        columns.auth
+    };
+    let name_column = if compact_health {
+        Rect::new(
+            area.x + 2,
+            area.y,
+            auth_column.x.saturating_sub(area.x + 3),
+            1,
+        )
+    } else {
+        columns.name
+    };
     let background = if selected { ACCENT_2 } else { BG };
     // Wide tables use a single row; narrow lists put the destination below
     // the name rather than squeezing three columns into the same line.
@@ -135,7 +156,7 @@ fn draw_row(
     );
     draw_text(
         frame,
-        columns.name,
+        name_column,
         area.y,
         &profile.name,
         if selected { ACCENT } else { TEXT },
@@ -177,6 +198,12 @@ fn draw_row(
                 Rect::new(columns.health.x, area.y + 1, columns.health.width, 1),
             );
         }
+    } else if let Some((label, color)) = health {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(label, Style::default().fg(color))))
+                .alignment(Alignment::Right),
+            Rect::new(columns.health.x, area.y, columns.health.width, 1),
+        );
     }
     let auth = match profile.auth {
         AuthMethod::Password { .. } => "PWD",
@@ -198,7 +225,7 @@ fn draw_row(
                 Style::default().fg(if selected { ACCENT } else { MUTED }),
             )]))
             .alignment(Alignment::Right),
-            Rect::new(columns.auth.x, area.y, columns.auth.width, 1),
+            auth_column,
         );
     }
 }

@@ -209,7 +209,7 @@ Line 将配置独立保存在 `~/.line/` 目录下（可通过环境变量 `LINE
 
 按 `Ctrl+H` 检查当前选中连接，按 `Ctrl+R` 检查当前搜索筛选结果中的所有连接。健康检查不会自动运行，也不会在后台定时探测。
 
-一次检查会走与新连接相同的 OpenSSH 认证、主机密钥校验和跳板链，然后通过 `-T` 执行无副作用的远端命令 `exit 0`；不会打开 shell，也不会绑定端口转发。结果以 `HEALTHY`、`AUTH FAIL`、`TIMED OUT`、`UNREACHABLE`、`HOST KEY`、`FAILED` 或 `CANCELLED` 显示在连接旁。
+一次检查会走与新连接相同的 OpenSSH 认证、主机密钥校验和跳板链，然后通过 `-T` 执行无副作用的远端命令 `exit 0`；不会打开交互式 shell、分配 PTY，也不会绑定端口转发。结果以 `HEALTHY`、`AUTH FAIL`、`TIMED OUT`、`UNREACHABLE`、`HOST KEY`、`FAILED` 或 `CANCELLED` 显示在连接旁。
 
 Line 最多同时检查四个连接，每个连接有 12 秒硬超时。检查期间按 `Esc` 可取消。结果只保存在内存中，连接被编辑或替换后会清除旧结果。
 
