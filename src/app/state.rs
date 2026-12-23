@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use crate::config::{AuthMethod, Profile};
 
 use super::{
-    AuthDraft, FormField, FormState, HealthState, KeyChoice, KeySource, MouseRegions, Screen,
-    TransferState,
+    AuthDraft, BatchResultsState, BatchState, FormField, FormState, HealthState, KeyChoice,
+    KeySource, MouseRegions, Screen, TransferState,
     helpers::{next_default_name, path_to_string},
 };
 
@@ -20,6 +20,8 @@ pub struct App {
     pub(super) form: Option<FormState>,
     pub(super) form_conflict: bool,
     pub(super) transfer: Option<TransferState>,
+    pub(super) batch: Option<BatchState>,
+    pub(super) batch_results: Option<BatchResultsState>,
     pub(super) health: HashMap<String, HealthState>,
     pub(super) health_batch_active: bool,
     pub(super) delete_target: Option<usize>,
@@ -62,6 +64,8 @@ impl App {
             form: None,
             form_conflict: false,
             transfer: None,
+            batch: None,
+            batch_results: None,
             health: HashMap::new(),
             health_batch_active: false,
             delete_target: None,

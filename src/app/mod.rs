@@ -5,6 +5,7 @@
 //! performs I/O and calls [`App::finish_save`] / [`App::finish_delete`] when
 //! an operation has completed.
 
+mod batch;
 mod browse;
 mod form;
 mod health;
@@ -19,8 +20,10 @@ pub use form::FormState;
 pub use mouse::{MouseRegions, MouseTarget};
 pub use state::App;
 pub use types::{
-    AppAction, AuthDraft, DEFAULT_PORT, FormField, ForwardMode, HealthState, JumpChoice, KeyChoice,
-    KeySource, ProfileDraft, SaveMode, Screen, TransferField, TransferRequest, TransferState,
+    AppAction, AuthDraft, BatchEntry, BatchField, BatchRequest, BatchResultStatus,
+    BatchResultsState, BatchState, BatchTarget, DEFAULT_PORT, FormField, ForwardMode, HealthState,
+    JumpChoice, KeyChoice, KeySource, ProfileDraft, SaveMode, Screen, TransferField,
+    TransferRequest, TransferState,
 };
 
 #[cfg(test)]

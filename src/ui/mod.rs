@@ -1,5 +1,6 @@
 //! Ratatui rendering for the Line application state.
 
+mod batch;
 mod browse;
 mod form;
 mod helpers;
@@ -17,6 +18,7 @@ use ratatui::{
 use crate::app::{App, MouseRegions, Screen};
 
 use self::{
+    batch::{draw_batch_modal, draw_batch_results_modal},
     browse::draw_browse,
     form::draw_form_modal,
     modals::{draw_delete_key_modal, draw_delete_modal, draw_error_modal, draw_transfer_modal},
@@ -37,6 +39,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
             );
     let minimum_height = match app.screen() {
         Screen::Form => 22,
+        Screen::BatchResults => 18,
+        Screen::Batch => 16,
         Screen::Transfer => 16,
         _ => 12,
     };
@@ -64,6 +68,16 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App) {
             regions = MouseRegions::default();
             dim_background(frame, area);
             draw_transfer_modal(frame, area, app, &mut regions);
+        }
+        Screen::Batch => {
+            regions = MouseRegions::default();
+            dim_background(frame, area);
+            draw_batch_modal(frame, area, app, &mut regions);
+        }
+        Screen::BatchResults => {
+            regions = MouseRegions::default();
+            dim_background(frame, area);
+            draw_batch_results_modal(frame, area, app, &mut regions);
         }
         Screen::ConfirmDelete => {
             regions = MouseRegions::default();

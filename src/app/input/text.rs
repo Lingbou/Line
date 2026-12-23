@@ -1,7 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::{
-    App, AppAction, AuthDraft, FormField, KeySource, Screen, TransferField,
+    App, AppAction, AuthDraft, BatchField, FormField, KeySource, Screen, TransferField,
     helpers::{
         insert_char, insert_str, next_word_boundary, prev_word_boundary, remove_char,
         remove_char_range,
@@ -189,6 +189,22 @@ impl App {
                     insert_str(value, cursor, text);
                 }
                 state.cursor = cursor + text.chars().count();
+                state.error = None;
+            }
+            return AppAction::None;
+        }
+        if self.screen == Screen::Batch {
+            if let Some(state) = self.batch.as_mut()
+                && state.field == BatchField::Command
+            {
+                let text = text
+                    .strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix('\n'))
+                    .or_else(|| text.strip_suffix('\r'))
+                    .unwrap_or(text);
+                let cursor = state.command_cursor;
+                insert_str(&mut state.command, cursor, text);
+                state.command_cursor = cursor + text.chars().count();
                 state.error = None;
             }
             return AppAction::None;

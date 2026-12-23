@@ -43,5 +43,4 @@ pub(super) fn draw_browse(
     draw_footer(frame, layout.footer, app);
 }
 
-#[cfg(test)]
 pub(super) use list::visible_profile_range;

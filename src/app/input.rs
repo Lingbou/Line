@@ -3,6 +3,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use super::{App, AppAction, Screen};
 
 mod actions;
+mod batch;
 mod browse;
 mod form;
 mod keys;
@@ -37,6 +38,8 @@ impl App {
             Screen::Browse => self.handle_browse_key(key),
             Screen::Form => self.handle_form_key(key),
             Screen::Transfer => self.handle_transfer_key(key),
+            Screen::Batch => self.handle_batch_key(key),
+            Screen::BatchResults => self.handle_batch_results_key(key),
             Screen::ConfirmDelete | Screen::ConfirmDeleteKey => self.handle_confirm_key(key),
             Screen::Error => {
                 let limit = self.error_scroll_limit();

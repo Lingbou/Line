@@ -16,6 +16,7 @@ fn help_describes_a_cross_platform_manager() {
     assert!(stdout.contains("line download"), "help output: {stdout}");
     assert!(stdout.contains("Ctrl+H"), "help output: {stdout}");
     assert!(stdout.contains("Ctrl+R"), "help output: {stdout}");
+    assert!(stdout.contains("Ctrl+B"), "help output: {stdout}");
 }
 
 #[cfg(unix)]

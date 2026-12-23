@@ -3,6 +3,7 @@
 //! The entrypoint sees only [`run`]. Terminal state, persistence transactions,
 //! path completion, recovery prompts, and SSH handoff remain internal seams.
 
+mod batch;
 mod controller;
 mod health;
 mod path;

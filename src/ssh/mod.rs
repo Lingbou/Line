@@ -20,12 +20,17 @@ use thiserror::Error;
 use crate::config::ValidationError;
 
 mod askpass;
+mod batch;
 mod health;
 mod host_keys;
+mod probe;
 mod process;
 mod runner;
 
 pub use askpass::askpass_entrypoint;
+pub use batch::{
+    BATCH_COMMAND_MAX_CONCURRENCY, BATCH_COMMAND_TIMEOUT, CommandBatch, CommandResult,
+};
 pub use health::{HEALTH_CHECK_MAX_CONCURRENCY, HealthCheckBatch, HealthStatus, HealthUpdate};
 pub use host_keys::is_host_key_changed;
 pub use runner::SshRunner;
@@ -97,6 +102,15 @@ pub enum SshError {
 
     #[error("invalid transfer path: {0}")]
     InvalidTransferPath(String),
+
+    #[error("invalid remote command: {0}")]
+    InvalidCommand(String),
+
+    #[error("could not read OpenSSH command output: {0}")]
+    ReadCommandOutput(#[source] io::Error),
+
+    #[error("OpenSSH command output reader terminated unexpectedly")]
+    CommandOutputReaderPanicked,
 
     #[error("could not read saved connections while resolving jump hops: {0}")]
     JumpProfiles(#[source] crate::config::ConfigError),

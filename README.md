@@ -141,6 +141,7 @@ line --help
 | `Ctrl+E` | Edit selected connection |
 | `Ctrl+D` | Delete selected connection |
 | `Ctrl+F` | Transfer a file or directory to / from the selected connection |
+| `Ctrl+B` | Run one command over selected connections |
 | `Ctrl+H` | Check the selected connection's health |
 | `Ctrl+R` | Check all currently visible connections |
 | `Ctrl+C` | Quit |
@@ -212,6 +213,14 @@ Press `Ctrl+H` to check the selected connection or `Ctrl+R` to check every conne
 A check performs the same OpenSSH authentication, host-key policy, and jump chain as a real connection, then runs the harmless remote command `exit 0` with `-T`. It does not open an interactive shell, allocate a PTY, or bind port forwards. Results appear beside each connection as `HEALTHY`, `AUTH FAIL`, `TIMED OUT`, `UNREACHABLE`, `HOST KEY`, `FAILED`, or `CANCELLED`.
 
 Line runs at most four checks concurrently and gives each profile a 12-second hard deadline. Press `Esc` while checks are running to cancel them. Results are kept only in memory and are discarded when a connection is edited or replaced.
+
+### Batch Commands
+
+Press `Ctrl+B` to open the Batch Command dialog for the connections currently visible under the search filter. The selected connection starts checked; use `Space` to toggle a target, `A` to toggle all visible targets, and `Tab` to move between the target list and the command field. `Enter` runs the command over every checked connection.
+
+Commands run through the same OpenSSH authentication, host-key policy, and jump chain as normal sessions, using `-T` without opening a PTY or binding forwards. At most four commands run concurrently, each host has a 60-second hard deadline, and stdout/stderr each retain their final 16 KiB.
+
+The results screen keeps each host independent: `OK`, `EXIT n`, `SIGNAL n`, `TIMED OUT`, `FAILED`, or `CANCELLED`. Select a row to read its captured output and scroll longer output with `PageUp` / `PageDown`. Press `Esc` while commands are running to cancel every process tree; a second `Esc` returns to the connection list.
 
 ## OpenSSH Behavior
 

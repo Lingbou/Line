@@ -17,6 +17,7 @@ use line::{
 
 use super::{
     DynError,
+    batch::BatchCommands,
     health::HealthChecks,
     path::complete_path,
     persistence::{
@@ -63,12 +64,13 @@ pub(crate) fn run() -> Result<(), DynError> {
 
     let mut terminal = TuiSession::enter()?;
     let mut health_checks = HealthChecks::default();
+    let mut batch_commands = BatchCommands::default();
     terminal.draw(|frame| ui::draw(frame, &mut app))?;
     loop {
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let poll_interval = if health_checks.is_active() {
+        let poll_interval = if health_checks.is_active() || batch_commands.is_active() {
             Duration::from_millis(25)
         } else {
             Duration::from_millis(250)
@@ -190,14 +192,37 @@ pub(crate) fn run() -> Result<(), DynError> {
                     AppAction::CancelHealthChecks => {
                         health_checks.cancel();
                     }
+                    AppAction::RunBatch(request) => {
+                        health_checks.stop(&mut app);
+                        let profiles = request
+                            .profile_ids
+                            .iter()
+                            .filter_map(|id| {
+                                app.profiles()
+                                    .iter()
+                                    .find(|profile| &profile.id == id)
+                                    .cloned()
+                            })
+                            .collect::<Vec<_>>();
+                        if profiles.is_empty() {
+                            app.finish_batch_execution();
+                        } else {
+                            batch_commands.start(&runner, profiles, &request.command);
+                        }
+                    }
+                    AppAction::CancelBatch => {
+                        batch_commands.cancel();
+                    }
                 }
             }
         }
         redraw |= health_checks.apply_results(&mut app);
+        redraw |= batch_commands.apply_results(&mut app);
         if redraw {
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
         }
     }
+    drop(batch_commands);
     drop(health_checks);
 
     Ok(())

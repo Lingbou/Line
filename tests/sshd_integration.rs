@@ -248,6 +248,39 @@ mod linux {
     }
 
     #[test]
+    fn line_runs_batch_commands_with_success_failure_and_timeout_through_a_jump_host() {
+        let Some(fixture) = Fixture::start_with_target_command(&workspace(), 1, false) else {
+            return;
+        };
+        let runner = SshRunner::new(&fixture.line_root).expect("runner");
+        let store = ConfigStore::at(&fixture.line_root);
+        let profile = store
+            .load()
+            .expect("load profiles")
+            .by_id("target")
+            .expect("target profile")
+            .clone();
+
+        let succeeded = runner
+            .run_command(&profile, "printf batch-ok")
+            .expect("success command");
+        assert!(succeeded.success(), "{succeeded:?}");
+        assert_eq!(succeeded.stdout, "batch-ok");
+
+        let failed = runner
+            .run_command(&profile, "printf batch-error >&2; exit 7")
+            .expect("failing command");
+        assert_eq!(failed.exit_code, Some(7));
+        assert!(failed.stderr.contains("batch-error"), "{failed:?}");
+
+        let timed_out = runner
+            .run_command_with_timeout(&profile, "sleep 30", Duration::from_millis(500))
+            .expect("timeout command");
+        assert!(timed_out.timed_out, "{timed_out:?}");
+        fixture.assert_no_lingering_ssh();
+    }
+
+    #[test]
     fn line_names_a_local_forward_that_cannot_bind() {
         let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
             return;

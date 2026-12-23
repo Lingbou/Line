@@ -44,6 +44,11 @@ harmless remote `exit 0` without opening an interactive shell, allocating a
 PTY, or forwarding ports.
 _Avoid_: Ping, monitor, status poll
 
+**Batch Command**:
+One explicit non-interactive remote command run over several selected saved
+profiles, with an independent bounded result for each profile.
+_Avoid_: Broadcast, script job, task
+
 **Platform Target**:
 An operating system and CPU architecture supported by a release artifact.
 _Avoid_: Build, port

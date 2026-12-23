@@ -100,6 +100,10 @@ pub enum AppAction {
     Connect(String),
     /// Run a one-shot file transfer through a saved connection profile.
     Transfer(TransferRequest),
+    /// Run one non-interactive command over several saved profiles.
+    RunBatch(BatchRequest),
+    /// Stop the active batch command run.
+    CancelBatch,
     /// Probe one or more saved profiles through OpenSSH.
     CheckHealth(Vec<String>),
     /// Stop the active health-check batch.
@@ -132,6 +136,8 @@ pub enum Screen {
     Browse,
     Form,
     Transfer,
+    Batch,
+    BatchResults,
     ConfirmDelete,
     ConfirmDeleteKey,
     Error,
@@ -209,6 +215,74 @@ pub struct TransferState {
 pub enum HealthState {
     Checking,
     Finished(HealthStatus),
+}
+
+/// One profile selected in the Batch Command dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchTarget {
+    pub profile_id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub selected: bool,
+}
+
+/// Focused control in the Batch Command dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchField {
+    Targets,
+    Command,
+}
+
+/// Mutable state rendered by the Batch Command dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchState {
+    pub targets: Vec<BatchTarget>,
+    pub cursor: usize,
+    pub field: BatchField,
+    pub command: String,
+    pub command_cursor: usize,
+    pub error: Option<String>,
+}
+
+/// One submitted batch command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchRequest {
+    pub command: String,
+    pub profile_ids: Vec<String>,
+}
+
+/// Independent completion state for one host in a batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchResultStatus {
+    Running,
+    Succeeded,
+    Exited(i32),
+    Signaled(i32),
+    TimedOut,
+    Failed,
+    Cancelled,
+}
+
+/// One host row and its bounded captured output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchEntry {
+    pub profile_id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub status: BatchResultStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// In-memory per-host results for one submitted batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchResultsState {
+    pub command: String,
+    pub entries: Vec<BatchEntry>,
+    pub selected: usize,
+    pub output_scroll: u16,
+    pub output_scroll_limit: u16,
+    pub running: bool,
 }
 
 /// What the form's jump field selects.

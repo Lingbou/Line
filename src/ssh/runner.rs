@@ -413,6 +413,27 @@ impl SshRunner {
         Ok(())
     }
 
+    /// Build the non-interactive OpenSSH invocation used by batch commands.
+    ///
+    /// The command string is passed as a single remote argument after `--`,
+    /// so shell operators stay intact and the destination can never be parsed
+    /// as an option.
+    pub(super) fn configure_batch_command(
+        &self,
+        command: &mut Command,
+        profile: &Profile,
+        remote_command: &str,
+    ) -> Result<(), SshError> {
+        let invocation = self.prepare_invocation(profile)?;
+        self.apply_connection_options(command, profile, &invocation, "-p");
+        command
+            .arg("-T")
+            .arg("--")
+            .arg(destination(profile))
+            .arg(remote_command);
+        Ok(())
+    }
+
     fn prepare_invocation(&self, profile: &Profile) -> Result<OpenSshInvocation, SshError> {
         let platform = platform::current();
         Ok(OpenSshInvocation {

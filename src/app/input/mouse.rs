@@ -15,12 +15,14 @@ impl App {
             }
             MouseEventKind::ScrollUp => match self.screen {
                 Screen::Browse => self.move_selection(-1),
+                Screen::BatchResults => self.batch_result_scroll(-1),
                 Screen::Error => self.error_scroll = self.error_scroll.saturating_sub(1),
                 Screen::Form if self.is_choosing_existing_key() => self.select_existing_key(-1),
                 _ => {}
             },
             MouseEventKind::ScrollDown => match self.screen {
                 Screen::Browse => self.move_selection(1),
+                Screen::BatchResults => self.batch_result_scroll(1),
                 Screen::Error => {
                     self.error_scroll = self
                         .error_scroll
@@ -52,6 +54,9 @@ impl App {
                 }
                 MouseTarget::Transfer => {
                     self.begin_transfer();
+                }
+                MouseTarget::Batch => {
+                    self.begin_batch();
                 }
                 MouseTarget::CheckHealth => return self.check_selected_health(),
                 MouseTarget::CheckAllHealth => return self.check_visible_health(),
@@ -112,6 +117,27 @@ impl App {
                 }
                 MouseTarget::TransferSubmit => return self.submit_transfer(),
                 MouseTarget::TransferCancel => self.cancel_transfer(),
+                _ => {}
+            },
+            Screen::Batch => match target {
+                MouseTarget::BatchCommand => self.batch_focus(crate::app::BatchField::Command),
+                MouseTarget::BatchTarget(index) => self.batch_toggle_at(index),
+                MouseTarget::BatchSubmit => return self.submit_batch(),
+                MouseTarget::BatchCancel => self.cancel_batch_setup(),
+                _ => {}
+            },
+            Screen::BatchResults => match target {
+                MouseTarget::BatchResult(index) => self.select_batch_result(index),
+                MouseTarget::BatchCancel => {
+                    if self
+                        .batch_results
+                        .as_ref()
+                        .is_some_and(|results| results.running)
+                    {
+                        return self.cancel_batch_execution();
+                    }
+                    self.close_batch_results();
+                }
                 _ => {}
             },
             Screen::ConfirmDelete => match target {

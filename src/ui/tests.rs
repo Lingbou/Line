@@ -605,6 +605,122 @@ fn dense_narrow_rows_keep_health_state_visible() {
 }
 
 #[test]
+fn wide_browse_actions_show_the_batch_shortcut_and_mouse_region() {
+    let mut app = App::new(vec![profile("Production"), profile("Staging")]);
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let (column, row) = rendered_position(&terminal, "Ctrl+B  Batch").unwrap();
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.screen(), Screen::Batch);
+}
+
+#[test]
+fn batch_dialog_renders_targets_and_actions_at_supported_sizes() {
+    for (width, height) in [(100, 32), (40, 16)] {
+        let mut app = App::new(vec![profile("Production"), profile("Staging")]);
+        app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+        let text = rendered_text(&terminal);
+        assert!(text.contains("Batch command"), "{width}x{height}: {text}");
+        assert!(text.contains("Command"), "{width}x{height}: {text}");
+        assert!(text.contains("Targets"), "{width}x{height}: {text}");
+        assert!(text.contains("[x]"), "{width}x{height}: {text}");
+        assert!(text.contains("Production"), "{width}x{height}: {text}");
+        assert!(text.contains("Enter  Run"), "{width}x{height}: {text}");
+        assert!(text.contains("Esc  Cancel"), "{width}x{height}: {text}");
+    }
+}
+
+#[test]
+fn batch_results_render_independent_statuses_and_selectable_output() {
+    let mut app = App::new(vec![profile("Production"), profile("Staging")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("printf hi".into()));
+    assert!(matches!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::RunBatch(_)
+    ));
+    app.finish_batch_command(crate::ssh::CommandResult {
+        profile_id: "Production".into(),
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        cancelled: false,
+        stdout: "hello batch\n".into(),
+        stderr: String::new(),
+    });
+    app.finish_batch_command(crate::ssh::CommandResult {
+        profile_id: "Staging".into(),
+        exit_code: Some(7),
+        signal: None,
+        timed_out: false,
+        cancelled: false,
+        stdout: String::new(),
+        stderr: "boom\n".into(),
+    });
+    app.finish_batch_execution();
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    let text = rendered_text(&terminal);
+    assert!(text.contains("Batch results"), "{text}");
+    assert!(text.contains("OK"), "{text}");
+    assert!(text.contains("EXIT 7"), "{text}");
+    assert!(text.contains("stdout"), "{text}");
+    assert!(text.contains("hello batch"), "{text}");
+
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    let text = rendered_text(&terminal);
+    assert!(text.contains("stderr"), "{text}");
+    assert!(text.contains("boom"), "{text}");
+
+    let mut narrow = Terminal::new(TestBackend::new(40, 18)).unwrap();
+    narrow.draw(|frame| draw(frame, &mut app)).unwrap();
+    let text = rendered_text(&narrow);
+    assert!(text.contains("EXIT 7"), "{text}");
+    assert!(text.contains("boom"), "{text}");
+}
+
+#[test]
+fn batch_results_scroll_long_output_and_close_when_finished() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("printf lines".into()));
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    app.finish_batch_command(crate::ssh::CommandResult {
+        profile_id: "Production".into(),
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        cancelled: false,
+        stdout: (0..30).map(|line| format!("line {line}\n")).collect(),
+        stderr: String::new(),
+    });
+    app.finish_batch_execution();
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 18)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    assert!(app.batch_results().unwrap().output_scroll_limit > 0);
+
+    app.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    assert!(app.batch_results().unwrap().output_scroll > 0);
+    app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(app.screen(), Screen::Browse);
+}
+
+#[test]
 fn responsive_layouts_render_at_supported_terminal_sizes() {
     for (width, height) in [(100, 32), (72, 24), (60, 24), (40, 22)] {
         let backend = TestBackend::new(width, height);

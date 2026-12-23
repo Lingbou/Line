@@ -1433,3 +1433,249 @@ fn browse_navigation_supports_page_up_down_home_end_and_query_editing() {
     app.handle_key(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
     assert_eq!(app.browse_query(), "");
 }
+
+#[test]
+fn ctrl_b_opens_batch_with_the_selected_profile_and_toggles_targets() {
+    let mut app = App::new(vec![
+        profile("1", "one"),
+        profile("2", "two"),
+        profile("3", "three"),
+    ]);
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        AppAction::None
+    );
+    assert_eq!(app.screen(), Screen::Batch);
+    let state = app.batch().expect("batch state");
+    assert_eq!(state.targets.len(), 3);
+    assert_eq!(
+        state
+            .targets
+            .iter()
+            .map(|target| target.selected)
+            .collect::<Vec<_>>(),
+        vec![true, false, false]
+    );
+
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+    assert!(!app.batch().unwrap().targets[0].selected);
+    app.handle_key(key(KeyCode::Down, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+    assert!(app.batch().unwrap().targets[1].selected);
+
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(
+        app.batch()
+            .unwrap()
+            .targets
+            .iter()
+            .all(|target| target.selected)
+    );
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert!(
+        !app.batch()
+            .unwrap()
+            .targets
+            .iter()
+            .any(|target| target.selected)
+    );
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.batch().unwrap().field, BatchField::Command);
+    app.handle_event(Event::Paste("uptime\n".into()));
+    assert_eq!(app.batch().unwrap().command, "uptime");
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(matches!(
+        action,
+        AppAction::RunBatch(BatchRequest { command, profile_ids })
+            if command == "uptime" && profile_ids == vec!["2".to_owned()]
+    ));
+    assert_eq!(app.screen(), Screen::BatchResults);
+    let results = app.batch_results().expect("batch results");
+    assert_eq!(results.entries.len(), 1);
+    assert_eq!(results.entries[0].name, "two");
+    assert_eq!(results.entries[0].status, BatchResultStatus::Running);
+    assert!(results.running);
+}
+
+#[test]
+fn batch_validation_rejects_empty_command_and_empty_selection() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.batch().unwrap().error.as_deref(),
+        Some("Command cannot be empty")
+    );
+
+    app.handle_event(Event::Paste("uptime".into()));
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.batch().unwrap().error.as_deref(),
+        Some("Select at least one connection")
+    );
+
+    app.handle_key(key(KeyCode::Char(' '), KeyModifiers::NONE));
+    app.batch.as_mut().unwrap().command = "echo one\necho two".into();
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(
+        app.batch().unwrap().error.as_deref(),
+        Some("Command cannot contain control characters")
+    );
+}
+
+#[test]
+fn batch_dialog_only_lists_profiles_visible_under_the_filter() {
+    let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
+    app.handle_event(Event::Paste("two".into()));
+    assert!(app.begin_batch());
+
+    let targets = &app.batch().unwrap().targets;
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].profile_id, "2");
+    assert!(targets[0].selected);
+}
+
+#[test]
+fn batch_results_update_independently_and_cancel_unfinished_hosts() {
+    let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("echo hi".into()));
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::RunBatch(_)
+    ));
+
+    app.finish_batch_command(crate::ssh::CommandResult {
+        profile_id: "1".into(),
+        exit_code: Some(0),
+        signal: None,
+        timed_out: false,
+        cancelled: false,
+        stdout: "hi\n".into(),
+        stderr: String::new(),
+    });
+    let results = app.batch_results().unwrap();
+    assert_eq!(results.entries[0].status, BatchResultStatus::Succeeded);
+    assert_eq!(results.entries[0].stdout, "hi\n");
+    assert_eq!(results.entries[1].status, BatchResultStatus::Running);
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::CancelBatch
+    );
+    let results = app.batch_results().unwrap();
+    assert_eq!(results.entries[0].status, BatchResultStatus::Succeeded);
+    assert_eq!(results.entries[1].status, BatchResultStatus::Cancelled);
+    assert!(!results.running);
+    assert_eq!(app.screen(), Screen::BatchResults);
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(app.screen(), Screen::Browse);
+}
+
+#[test]
+fn batch_results_map_exit_signal_timeout_and_missing_statuses() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    for (result, expected) in [
+        (
+            crate::ssh::CommandResult {
+                profile_id: "1".into(),
+                exit_code: Some(7),
+                signal: None,
+                timed_out: false,
+                cancelled: false,
+                stdout: String::new(),
+                stderr: "bad".into(),
+            },
+            BatchResultStatus::Exited(7),
+        ),
+        (
+            crate::ssh::CommandResult {
+                profile_id: "1".into(),
+                exit_code: None,
+                signal: Some(9),
+                timed_out: false,
+                cancelled: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            BatchResultStatus::Signaled(9),
+        ),
+        (
+            crate::ssh::CommandResult {
+                profile_id: "1".into(),
+                exit_code: None,
+                signal: None,
+                timed_out: true,
+                cancelled: false,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            BatchResultStatus::TimedOut,
+        ),
+    ] {
+        app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+        app.handle_event(Event::Paste("true".into()));
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        app.finish_batch_command(result);
+        assert_eq!(app.batch_results().unwrap().entries[0].status, expected);
+        app.finish_batch_execution();
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE));
+    }
+
+    let mut unfinished = App::new(vec![profile("1", "one")]);
+    unfinished.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    unfinished.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    unfinished.handle_event(Event::Paste("true".into()));
+    unfinished.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    unfinished.finish_batch_execution();
+    let results = unfinished.batch_results().unwrap();
+    assert_eq!(results.entries[0].status, BatchResultStatus::Failed);
+    assert_eq!(results.entries[0].stderr, "command ended without a result");
+}
+
+#[test]
+fn batch_command_editor_supports_cursors_and_word_deletion() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.handle_key(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    app.handle_key(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.handle_event(Event::Paste("echo hello world".into()));
+
+    app.handle_key(key(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    assert_eq!(app.batch().unwrap().command, "echo hello ");
+    assert_eq!(app.batch().unwrap().command_cursor, 11);
+
+    app.handle_key(key(KeyCode::Home, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert_eq!(app.batch().unwrap().command, "xecho hello ");
+    app.handle_key(key(KeyCode::End, KeyModifiers::NONE));
+    app.handle_key(key(KeyCode::Char('k'), KeyModifiers::CONTROL));
+    assert_eq!(app.batch().unwrap().command, "xecho hello ");
+    app.handle_key(key(KeyCode::Delete, KeyModifiers::NONE));
+    assert_eq!(app.batch().unwrap().command_cursor, 12);
+    app.handle_key(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(app.batch().unwrap().command, "");
+    assert_eq!(app.batch().unwrap().command_cursor, 0);
+}
