@@ -260,10 +260,10 @@ fn terminate_child_tree(child: &mut Child, collect: fn(i32, &mut Vec<i32>)) {
     let mut descendants = Vec::new();
     collect(root, &mut descendants);
     unsafe {
-        libc::kill(root, libc::SIGKILL);
         for pid in descendants.into_iter().rev() {
             libc::kill(pid, libc::SIGKILL);
         }
+        libc::kill(root, libc::SIGKILL);
     }
 }
 
@@ -291,12 +291,14 @@ fn collect_macos_descendants(parent: i32, descendants: &mut Vec<i32>) {
     let mut buffer = [0i32; 256];
     let capacity = std::mem::size_of_val(&buffer) as i32;
     // SAFETY: the buffer is a live, correctly sized array of pid_t values and
-    // the size passed matches it, which is what libproc requires.
+    // the size passed matches it, which is what libproc requires. Unlike
+    // `proc_listpids`, which returns bytes written, `proc_listchildpids`
+    // normalizes its result to a PID count.
     let written = unsafe { libc::proc_listchildpids(parent, buffer.as_mut_ptr().cast(), capacity) };
     if written <= 0 {
         return;
     }
-    let count = (written as usize / std::mem::size_of::<i32>()).min(buffer.len());
+    let count = (written as usize).min(buffer.len());
     for pid in buffer[..count].iter().copied() {
         if pid <= 0 || descendants.contains(&pid) {
             continue;
