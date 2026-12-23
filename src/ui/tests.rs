@@ -490,6 +490,91 @@ fn wide_browse_actions_show_the_transfer_shortcut() {
 }
 
 #[test]
+fn health_states_render_in_the_connection_list() {
+    let mut app = App::new(vec![profile("Production"), profile("Staging")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.finish_health_check("Production", crate::ssh::HealthStatus::Healthy);
+    app.finish_health_check("Staging", crate::ssh::HealthStatus::TimedOut);
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let text = rendered_text(&terminal);
+    assert!(text.contains("HEALTH"), "{text}");
+    assert!(text.contains("HEALTHY"), "{text}");
+    assert!(text.contains("TIMED OUT"), "{text}");
+}
+
+#[test]
+fn wide_browse_actions_show_health_shortcuts_and_mouse_targets() {
+    let mut app = App::new(vec![profile("Production"), profile("Staging")]);
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let text = rendered_text(&terminal);
+    assert!(text.contains("Ctrl+H  Check"), "{text}");
+    assert!(text.contains("Ctrl+R  All"), "{text}");
+    assert!(text.contains("Ctrl+F  Transfer"), "{text}");
+
+    let (column, row) = rendered_position(&terminal, "Ctrl+H  Check").unwrap();
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        AppAction::CheckHealth(vec!["Production".into()])
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let (column, row) = rendered_position(&terminal, "Ctrl+R  All").unwrap();
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        AppAction::CheckHealth(vec!["Production".into(), "Staging".into()])
+    );
+}
+
+#[test]
+fn minimum_browse_layout_keeps_selected_health_check_visible() {
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    let mut app = App::new(vec![profile("Production")]);
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let (column, row) = rendered_position(&terminal, "Ctrl+H  Check")
+        .expect("minimum browse layout should expose selected health check");
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        AppAction::CheckHealth(vec!["Production".into()])
+    );
+}
+
+#[test]
+fn narrow_connection_rows_keep_health_state_visible() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.finish_health_check("Production", crate::ssh::HealthStatus::Healthy);
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 22)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let text = rendered_text(&terminal);
+    assert!(text.contains("Production"), "{text}");
+    assert!(text.contains("HEALTHY"), "{text}");
+}
+
+#[test]
 fn responsive_layouts_render_at_supported_terminal_sizes() {
     for (width, height) in [(100, 32), (72, 24), (60, 24), (40, 22)] {
         let backend = TestBackend::new(width, height);

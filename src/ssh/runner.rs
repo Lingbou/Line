@@ -23,11 +23,11 @@ use super::{CONNECT_TIMEOUT_SECONDS, SessionResult, SshError, TransferDirection}
 #[derive(Clone, Debug)]
 pub struct SshRunner {
     pub(super) line_dir: PathBuf,
-    ssh_program: PathBuf,
+    pub(super) ssh_program: PathBuf,
     pub(super) ssh_keygen_program: PathBuf,
     scp_program: PathBuf,
     askpass_program: PathBuf,
-    probe_version: bool,
+    pub(super) probe_version: bool,
     forward_stderr: bool,
 }
 
@@ -391,6 +391,28 @@ impl SshRunner {
         Ok(())
     }
 
+    /// Build the non-interactive OpenSSH probe used by health checks.
+    ///
+    /// It keeps authentication, host-key policy, and jump-chain behavior,
+    /// but deliberately omits terminal allocation, forward-only mode, and
+    /// port-forwarding flags. `exit 0` is understood by POSIX shells, cmd.exe,
+    /// and PowerShell alike, so one probe works across remote platforms.
+    pub(super) fn configure_health_command(
+        &self,
+        command: &mut Command,
+        profile: &Profile,
+    ) -> Result<(), SshError> {
+        let invocation = self.prepare_invocation(profile)?;
+        self.apply_connection_options(command, profile, &invocation, "-p");
+        command
+            .arg("-T")
+            .arg("--")
+            .arg(destination(profile))
+            .arg("exit")
+            .arg("0");
+        Ok(())
+    }
+
     fn prepare_invocation(&self, profile: &Profile) -> Result<OpenSshInvocation, SshError> {
         let platform = platform::current();
         Ok(OpenSshInvocation {
@@ -594,7 +616,7 @@ struct OpenSshInvocation {
     jump_chain: Vec<ResolvedHop>,
 }
 
-fn spawn_openssh(command: &mut Command) -> Result<std::process::Child, SshError> {
+pub(super) fn spawn_openssh(command: &mut Command) -> Result<std::process::Child, SshError> {
     let mut attempts = 0;
     loop {
         match command.spawn() {
@@ -681,7 +703,7 @@ fn shell_quote_nested(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn ensure_supported_openssh(program: &Path) -> Result<(), SshError> {
+pub(super) fn ensure_supported_openssh(program: &Path) -> Result<(), SshError> {
     let mut probe = Command::new(program);
     probe.arg("-V");
     platform::current().reset_child_signals(&mut probe);

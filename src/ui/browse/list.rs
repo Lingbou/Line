@@ -7,11 +7,12 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, MouseRegions, MouseTarget},
+    app::{App, HealthState, MouseRegions, MouseTarget},
     config::{AuthMethod, Profile},
+    ssh::HealthStatus,
     ui::{
         helpers::truncate,
-        theme::{ACCENT, ACCENT_2, BG, MUTED, TEXT},
+        theme::{ACCENT, ACCENT_2, BG, DANGER, MUTED, SUCCESS, TEXT},
     },
 };
 
@@ -73,6 +74,7 @@ pub(super) fn draw_connection_list(
     if let Some(endpoint) = columns.endpoint {
         draw_text(frame, columns.auth, area.y, "AUTH", MUTED, false);
         draw_text(frame, endpoint, area.y, "DESTINATION", MUTED, false);
+        draw_text(frame, columns.health, area.y, "HEALTH", MUTED, false);
     } else {
         frame.render_widget(
             Paragraph::new("AUTH")
@@ -84,10 +86,12 @@ pub(super) fn draw_connection_list(
     for (row, &index) in indices[start..end].iter().enumerate() {
         let y = area.y + heading_height + row as u16 * row_height;
         let rect = Rect::new(area.x, y, area.width, row_height);
+        let profile = &app.profiles()[index];
         draw_row(
             frame,
             rect,
-            &app.profiles()[index],
+            profile,
+            app.health_state(&profile.id),
             selected_index == Some(index),
         );
         regions.add(
@@ -100,8 +104,15 @@ pub(super) fn draw_connection_list(
     }
 }
 
-fn draw_row(frame: &mut Frame<'_>, area: Rect, profile: &Profile, selected: bool) {
+fn draw_row(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    profile: &Profile,
+    health: Option<HealthState>,
+    selected: bool,
+) {
     let columns = Columns::new(area);
+    let health = health_label(health);
     let background = if selected { ACCENT_2 } else { BG };
     // Wide tables use a single row; narrow lists put the destination below
     // the name rather than squeezing three columns into the same line.
@@ -140,15 +151,32 @@ fn draw_row(frame: &mut Frame<'_>, area: Rect, profile: &Profile, selected: bool
             if selected { TEXT } else { MUTED },
             false,
         );
+        if let Some((label, color)) = health {
+            draw_text(frame, columns.health, area.y, label, color, false);
+        } else {
+            draw_text(frame, columns.health, area.y, "—", MUTED, false);
+        }
     } else if area.height > 1 {
+        let endpoint_width = if health.is_some() {
+            columns.health.x.saturating_sub(area.x.saturating_add(3)) as usize
+        } else {
+            area.width.saturating_sub(3) as usize
+        };
         draw_text(
             frame,
-            Rect::new(area.x + 2, area.y, area.width - 3, 1),
+            Rect::new(area.x + 2, area.y, endpoint_width as u16, 1),
             area.y + 1,
             &endpoint,
             MUTED,
             false,
         );
+        if let Some((label, color)) = health {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(label, Style::default().fg(color))))
+                    .alignment(Alignment::Right),
+                Rect::new(columns.health.x, area.y + 1, columns.health.width, 1),
+            );
+        }
     }
     let auth = match profile.auth {
         AuthMethod::Password { .. } => "PWD",
@@ -175,6 +203,19 @@ fn draw_row(frame: &mut Frame<'_>, area: Rect, profile: &Profile, selected: bool
     }
 }
 
+fn health_label(state: Option<HealthState>) -> Option<(&'static str, ratatui::style::Color)> {
+    match state? {
+        HealthState::Checking => Some(("CHECKING", ACCENT)),
+        HealthState::Finished(HealthStatus::Healthy) => {
+            Some((HealthStatus::Healthy.label(), SUCCESS))
+        }
+        HealthState::Finished(HealthStatus::Cancelled) => {
+            Some((HealthStatus::Cancelled.label(), MUTED))
+        }
+        HealthState::Finished(status) => Some((status.label(), DANGER)),
+    }
+}
+
 pub(super) fn endpoint(profile: &Profile) -> String {
     if profile.host.contains(':') && !profile.host.starts_with('[') {
         format!("{}@[{}]:{}", profile.username, profile.host, profile.port)
@@ -186,7 +227,7 @@ pub(super) fn endpoint(profile: &Profile) -> String {
 /// Calculated geometry for tabular connection row items.
 ///
 /// In wide terminals (`width >= 66`), rows are drawn in a single line using a
-/// 3-column layout: `CONNECTION` -> `AUTH` -> `DESTINATION`.
+/// 4-column layout: `CONNECTION` -> `AUTH` -> `DESTINATION` -> `HEALTH`.
 ///
 /// Placing the short, fixed-width `AUTH` tag (`KEY` / `PWD`) immediately after
 /// the connection name allows the variable-length `DESTINATION` (`user@host:port`)
@@ -194,11 +235,12 @@ pub(super) fn endpoint(profile: &Profile) -> String {
 ///
 /// In narrow terminals (`width < 66`), `endpoint` is `None` and each entry takes
 /// two visual rows: row 1 displays the name and right-aligned auth tag, and row 2
-/// displays the destination address.
+/// displays the destination address with any health result at the right edge.
 struct Columns {
     name: Rect,
     auth: Rect,
     endpoint: Option<Rect>,
+    health: Rect,
 }
 
 impl Columns {
@@ -208,18 +250,26 @@ impl Columns {
     /// between 26 and 40 columns) so long hostnames and CJK identifiers remain
     /// readable without crowding out the destination address.
     fn new(area: Rect) -> Self {
+        let health_width = 9;
+        let health = Rect::new(
+            area.right().saturating_sub(health_width),
+            area.y,
+            health_width,
+            1,
+        );
         if area.width >= 66 {
             let available = area.width.saturating_sub(10);
             let name_width = ((available as u32 * 42) / 100).clamp(26, 40) as u16;
             let name = Rect::new(area.x + 2, area.y, name_width, 1);
             let auth = Rect::new(name.right() + 2, area.y, 4, 1);
             let endpoint_x = auth.right() + 2;
-            let endpoint_width = area.right().saturating_sub(endpoint_x + 1);
+            let endpoint_width = health.x.saturating_sub(endpoint_x + 1);
             let endpoint = Some(Rect::new(endpoint_x, area.y, endpoint_width, 1));
             Self {
                 name,
                 auth,
                 endpoint,
+                health,
             }
         } else {
             let auth = Rect::new(area.right().saturating_sub(5), area.y, 4, 1);
@@ -229,6 +279,7 @@ impl Columns {
                 name,
                 auth,
                 endpoint: None,
+                health,
             }
         }
     }

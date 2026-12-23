@@ -130,34 +130,138 @@ pub(super) fn draw_actions(
         regions.add(rect.x, rect.y, rect.width, 1, MouseTarget::Add);
         return;
     }
-    let connect = Rect::new(area.x, area.y, 16.min(area.width), 1);
-    draw_button(frame, connect, "Enter  Connect", ButtonTone::Accent);
-    regions.add(connect.x, connect.y, connect.width, 1, MouseTarget::Connect);
-    // Shortcuts retain their full spelling. On a small terminal, secondary
-    // actions move to their own row instead of stealing space from Connect.
-    let secondary_y = area.y + u16::from(area.height > 1);
-    let secondary_x = if area.height > 1 {
-        area.x
-    } else {
-        connect.right() + 2
-    };
-    let edit = Rect::new(secondary_x, secondary_y, 13, 1);
-    let delete = Rect::new(edit.right() + 2, secondary_y, 15, 1);
-    draw_button(frame, edit, "Ctrl+E  Edit", ButtonTone::Quiet);
-    draw_button(frame, delete, "Ctrl+D  Delete", ButtonTone::Quiet);
-    regions.add(edit.x, edit.y, edit.width, 1, MouseTarget::Edit);
-    regions.add(delete.x, delete.y, delete.width, 1, MouseTarget::Delete);
-    let transfer = Rect::new(delete.right() + 2, secondary_y, 17, 1);
-    if transfer.right() <= area.right() {
-        draw_button(frame, transfer, "Ctrl+F  Transfer", ButtonTone::Quiet);
-        regions.add(
-            transfer.x,
-            transfer.y,
-            transfer.width,
-            1,
-            MouseTarget::Transfer,
+    // Shortcuts retain their full spelling. Wide terminals fit all six on one
+    // row; narrower layouts split primary/health actions from edit/transfer
+    // actions instead of stealing space from Connect.
+    if area.height > 1 {
+        let mut row = area.x;
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            area.y,
+            ActionButton::Connect,
         );
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            area.y,
+            ActionButton::CheckHealth,
+        );
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            area.y,
+            ActionButton::CheckAllHealth,
+        );
+
+        let mut row = area.x;
+        let second_row = area.y + 1;
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            second_row,
+            ActionButton::Edit,
+        );
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            second_row,
+            ActionButton::Delete,
+        );
+        place_action(
+            frame,
+            regions,
+            &mut row,
+            area,
+            second_row,
+            ActionButton::Transfer,
+        );
+    } else {
+        let mut row = area.x;
+        for action in [
+            ActionButton::Connect,
+            ActionButton::CheckHealth,
+            ActionButton::CheckAllHealth,
+            ActionButton::Edit,
+            ActionButton::Delete,
+            ActionButton::Transfer,
+        ] {
+            place_action(frame, regions, &mut row, area, area.y, action);
+        }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ActionButton {
+    Connect,
+    CheckHealth,
+    CheckAllHealth,
+    Edit,
+    Delete,
+    Transfer,
+}
+
+impl ActionButton {
+    const GAP: u16 = 2;
+
+    fn parts(self) -> (u16, &'static str, MouseTarget, ButtonTone) {
+        match self {
+            Self::Connect => (
+                14,
+                "Enter  Connect",
+                MouseTarget::Connect,
+                ButtonTone::Accent,
+            ),
+            Self::CheckHealth => (
+                13,
+                "Ctrl+H  Check",
+                MouseTarget::CheckHealth,
+                ButtonTone::Quiet,
+            ),
+            Self::CheckAllHealth => (
+                11,
+                "Ctrl+R  All",
+                MouseTarget::CheckAllHealth,
+                ButtonTone::Quiet,
+            ),
+            Self::Edit => (12, "Ctrl+E  Edit", MouseTarget::Edit, ButtonTone::Quiet),
+            Self::Delete => (14, "Ctrl+D  Delete", MouseTarget::Delete, ButtonTone::Quiet),
+            Self::Transfer => (
+                16,
+                "Ctrl+F  Transfer",
+                MouseTarget::Transfer,
+                ButtonTone::Quiet,
+            ),
+        }
+    }
+}
+
+fn place_action(
+    frame: &mut Frame<'_>,
+    regions: &mut MouseRegions,
+    row: &mut u16,
+    area: Rect,
+    y: u16,
+    action: ActionButton,
+) {
+    let (width, label, target, tone) = action.parts();
+    if row.saturating_add(width) > area.right() {
+        return;
+    }
+    let rect = Rect::new(*row, y, width, 1);
+    draw_button(frame, rect, label, tone);
+    regions.add(rect.x, rect.y, rect.width, 1, target);
+    *row = rect.right().saturating_add(ActionButton::GAP);
 }
 
 pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -165,6 +269,8 @@ pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let filtered = !app.browse_query().is_empty();
     let hint = if app.profiles().is_empty() {
         "Add your first server"
+    } else if app.is_checking_health() {
+        "Esc cancel checks"
     } else if area.width >= 60 {
         if filtered {
             "↑↓ select   ·   Esc clear filter"
@@ -180,7 +286,7 @@ pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
     } else if filtered {
         "Esc clear filter"
     } else {
-        "↑↓ select"
+        "Ctrl+R all · ↑↓ select"
     };
     frame.render_widget(
         Paragraph::new(hint).style(Style::default().fg(MUTED)),

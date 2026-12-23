@@ -9,6 +9,8 @@ pub enum MouseTarget {
     Edit,
     Delete,
     Transfer,
+    CheckHealth,
+    CheckAllHealth,
     TransferField(TransferField),
     TransferSubmit,
     TransferCancel,

@@ -37,6 +37,12 @@ A one-shot upload or download of a local path through a saved profile, reusing
 its authentication and jump chain.
 _Avoid_: Sync, mount
 
+**Health Check**:
+An explicit, user-triggered end-to-end OpenSSH probe of a saved profile. It
+uses the profile's authentication, host-key policy, and jump chain to run a
+harmless remote `exit 0` without opening a shell or forwarding ports.
+_Avoid_: Ping, monitor, status poll
+
 **Platform Target**:
 An operating system and CPU architecture supported by a release artifact.
 _Avoid_: Build, port

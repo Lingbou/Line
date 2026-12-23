@@ -7,6 +7,7 @@
 
 mod browse;
 mod form;
+mod health;
 mod helpers;
 mod input;
 mod mouse;
@@ -18,8 +19,8 @@ pub use form::FormState;
 pub use mouse::{MouseRegions, MouseTarget};
 pub use state::App;
 pub use types::{
-    AppAction, AuthDraft, DEFAULT_PORT, FormField, ForwardMode, JumpChoice, KeyChoice, KeySource,
-    ProfileDraft, SaveMode, Screen, TransferField, TransferRequest, TransferState,
+    AppAction, AuthDraft, DEFAULT_PORT, FormField, ForwardMode, HealthState, JumpChoice, KeyChoice,
+    KeySource, ProfileDraft, SaveMode, Screen, TransferField, TransferRequest, TransferState,
 };
 
 #[cfg(test)]

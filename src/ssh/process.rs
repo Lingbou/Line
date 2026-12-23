@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::config::Profile;
 use crate::platform;
@@ -109,23 +110,56 @@ pub(super) fn wait_for_child(
     child: &mut Child,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ExitStatus, bool), SshError> {
-    if let Some(cancel) = cancel {
-        let mut cancelled = false;
-        loop {
-            if cancel.load(Ordering::Relaxed) && !cancelled {
-                platform::current().terminate_child_tree(child);
-                cancelled = true;
+    let outcome = wait_for_child_until(child, cancel, None)?;
+    Ok((outcome.status, outcome.cancelled))
+}
+
+pub(super) struct WaitOutcome {
+    pub(super) status: ExitStatus,
+    pub(super) cancelled: bool,
+    pub(super) timed_out: bool,
+}
+
+/// Wait for a child while honoring cancellation and an optional hard deadline.
+///
+/// Once either condition fires, the child's process tree is terminated and
+/// the wait continues until the root child is reaped. This keeps the same
+/// cleanup guarantee as [`wait_for_child`] for bounded background probes.
+pub(super) fn wait_for_child_until(
+    child: &mut Child,
+    cancel: Option<&AtomicBool>,
+    timeout: Option<Duration>,
+) -> Result<WaitOutcome, SshError> {
+    if cancel.is_none() && timeout.is_none() {
+        let status = child.wait().map_err(SshError::Wait)?;
+        return Ok(WaitOutcome {
+            status,
+            cancelled: false,
+            timed_out: false,
+        });
+    }
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let mut cancelled = false;
+    let mut timed_out = false;
+    loop {
+        if !cancelled && !timed_out && cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            platform::current().terminate_child_tree(child);
+            cancelled = true;
+        } else if !timed_out && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            platform::current().terminate_child_tree(child);
+            timed_out = true;
+        }
+        match child.try_wait().map_err(SshError::Wait)? {
+            Some(status) => {
+                return Ok(WaitOutcome {
+                    status,
+                    cancelled,
+                    timed_out,
+                });
             }
-            match child.try_wait().map_err(SshError::Wait)? {
-                Some(status) => return Ok((status, cancelled)),
-                None => thread::sleep(std::time::Duration::from_millis(25)),
-            }
+            None => thread::sleep(Duration::from_millis(25)),
         }
     }
-    child
-        .wait()
-        .map(|status| (status, false))
-        .map_err(SshError::Wait)
 }
 
 pub(super) fn collect_stderr(reader: JoinHandle<io::Result<Vec<u8>>>) -> Result<String, SshError> {

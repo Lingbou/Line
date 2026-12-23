@@ -32,6 +32,12 @@ impl App {
             KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.begin_transfer();
             }
+            KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return self.check_selected_health();
+            }
+            KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return self.check_visible_health();
+            }
             KeyCode::Backspace
                 if key
                     .modifiers
@@ -46,7 +52,12 @@ impl App {
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.clear_browse_query();
             }
-            KeyCode::Esc => self.clear_browse_query(),
+            KeyCode::Esc => {
+                if self.is_checking_health() {
+                    return self.cancel_health_checks();
+                }
+                self.clear_browse_query();
+            }
             KeyCode::Char('/') if self.browse_query.is_empty() => {}
             KeyCode::Char(character)
                 if !key

@@ -180,6 +180,133 @@ fn ordinary_browse_letters_filter_instead_of_acting_as_shortcuts() {
 }
 
 #[test]
+fn ctrl_h_and_ctrl_r_request_explicit_health_checks() {
+    let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+        AppAction::CheckHealth(vec!["1".into()])
+    );
+    assert_eq!(app.health_state("1"), Some(HealthState::Checking));
+    assert_eq!(app.health_state("2"), None);
+
+    app.finish_health_check("1", crate::ssh::HealthStatus::Healthy);
+    assert_eq!(
+        app.health_state("1"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Healthy))
+    );
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+        AppAction::CheckHealth(vec!["1".into(), "2".into()])
+    );
+    assert_eq!(app.health_state("1"), Some(HealthState::Checking));
+    assert_eq!(app.health_state("2"), Some(HealthState::Checking));
+
+    app.handle_event(Event::Paste("two".into()));
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+        AppAction::CheckHealth(vec!["2".into()])
+    );
+    assert_eq!(
+        app.health_state("1"),
+        None,
+        "starting a new batch clears superseded checks"
+    );
+    assert_eq!(app.health_state("2"), Some(HealthState::Checking));
+}
+
+#[test]
+fn escape_cancels_running_health_checks_before_clearing_the_filter() {
+    let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
+    app.handle_event(Event::Paste("one".into()));
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+        AppAction::CheckHealth(vec!["1".into()])
+    );
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::CancelHealthChecks
+    );
+    assert_eq!(app.browse_query(), "one");
+    assert_eq!(app.health_state("1"), None);
+    assert_eq!(app.status_message(), Some("Health checks cancelled"));
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::None
+    );
+    assert_eq!(app.browse_query(), "");
+}
+
+#[test]
+fn health_results_ignore_stale_updates_and_profile_changes() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.finish_health_check("1", crate::ssh::HealthStatus::Healthy);
+    app.finish_health_check("1", crate::ssh::HealthStatus::TimedOut);
+    assert_eq!(
+        app.health_state("1"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Healthy)),
+        "a late result must not replace a completed check"
+    );
+
+    let mut changed = app.profiles()[0].clone();
+    changed.host = "changed.example.com".into();
+    app.set_profiles(vec![changed.clone()]);
+    assert_eq!(app.health_state("1"), None);
+
+    app.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.finish_health_check("1", crate::ssh::HealthStatus::Healthy);
+    app.set_profiles(vec![changed.clone()]);
+    assert_eq!(
+        app.health_state("1"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Healthy)),
+        "reloading identical profiles keeps their results"
+    );
+    changed.name = "Renamed".into();
+    app.finish_save(changed);
+    assert_eq!(app.health_state("1"), None);
+}
+
+#[test]
+fn clearing_in_flight_checks_does_not_leave_checking_rows() {
+    let mut app = App::new(vec![profile("1", "one"), profile("2", "two")]);
+    app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.clear_checking_health();
+    assert_eq!(app.health_state("1"), None);
+    assert_eq!(app.health_state("2"), None);
+}
+
+#[test]
+fn changing_a_referenced_jump_profile_invalidates_dependent_health_results() {
+    let bastion = profile("bastion", "Bastion");
+    let mut target = profile("target", "Target");
+    target.jump_chain = vec![JumpHop::Profile(ProfileHop {
+        profile_id: "bastion".into(),
+    })];
+    let mut app = App::new(vec![bastion.clone(), target.clone()]);
+    app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.finish_health_check("bastion", crate::ssh::HealthStatus::Healthy);
+    app.finish_health_check("target", crate::ssh::HealthStatus::Healthy);
+
+    let mut changed = bastion.clone();
+    changed.host = "new-bastion.example.com".into();
+    app.set_profiles(vec![changed.clone(), target.clone()]);
+    assert_eq!(app.health_state("bastion"), None);
+    assert_eq!(app.health_state("target"), None);
+
+    app.handle_key(key(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    app.finish_health_check("target", crate::ssh::HealthStatus::Healthy);
+    app.set_profiles(vec![changed, target]);
+    assert_eq!(
+        app.health_state("target"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Healthy))
+    );
+}
+
+#[test]
 fn browse_filter_matches_names_usernames_and_hosts_case_insensitively() {
     let mut deployment = profile("2", "生产环境");
     deployment.username = "Deploy".into();

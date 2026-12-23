@@ -20,11 +20,13 @@ use thiserror::Error;
 use crate::config::ValidationError;
 
 mod askpass;
+mod health;
 mod host_keys;
 mod process;
 mod runner;
 
 pub use askpass::askpass_entrypoint;
+pub use health::{HEALTH_CHECK_MAX_CONCURRENCY, HealthCheckBatch, HealthStatus, HealthUpdate};
 pub use host_keys::is_host_key_changed;
 pub use runner::SshRunner;
 

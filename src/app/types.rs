@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::config::{JumpHop, PortForward};
-use crate::ssh::TransferDirection;
+use crate::ssh::{HealthStatus, TransferDirection};
 
 /// The default SSH port used when a form is opened.
 pub const DEFAULT_PORT: u16 = 22;
@@ -100,6 +100,10 @@ pub enum AppAction {
     Connect(String),
     /// Run a one-shot file transfer through a saved connection profile.
     Transfer(TransferRequest),
+    /// Probe one or more saved profiles through OpenSSH.
+    CheckHealth(Vec<String>),
+    /// Stop the active health-check batch.
+    CancelHealthChecks,
     /// Persist a newly-created or edited profile. Key import/paste is
     /// intentionally left to the storage adapter.
     Save(ProfileDraft),
@@ -195,6 +199,16 @@ pub struct TransferState {
     pub field: TransferField,
     pub cursor: usize,
     pub error: Option<String>,
+}
+
+/// In-memory health state rendered beside a saved profile.
+///
+/// Checks are never persisted: a restart starts with no badges, and editing
+/// or replacing a profile invalidates its previous result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthState {
+    Checking,
+    Finished(HealthStatus),
 }
 
 /// What the form's jump field selects.

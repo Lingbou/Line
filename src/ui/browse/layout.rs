@@ -19,7 +19,9 @@ impl BrowseLayout {
     pub(super) fn resolve(area: Rect, count: usize) -> Self {
         let margin = if area.width >= 80 { 4 } else { 0 };
         let width = area.width.saturating_sub(margin).min(104);
-        let narrow = width.saturating_sub(4) < 66;
+        let inner_width = width.saturating_sub(4);
+        let narrow = inner_width < 66;
+        let stacked_actions = narrow || inner_width < 90;
         let row_height = if narrow { 2 } else { 1 };
         let chrome_height = if narrow { 11 } else { 14 };
         let height = (count.min(24) as u16 * row_height + chrome_height).clamp(16, 32);
@@ -28,8 +30,14 @@ impl BrowseLayout {
         let dense = shell.height < 16;
         let header_height = if dense || narrow { 1 } else { 2 };
         let search_height = if dense { 1 } else { 2 };
-        let detail_height = if dense || narrow { 1 } else { 4 };
-        let actions_height = if narrow { 2 } else { 1 };
+        let detail_height = if dense || narrow {
+            1
+        } else if stacked_actions {
+            3
+        } else {
+            4
+        };
+        let actions_height = if stacked_actions { 2 } else { 1 };
         let footer_height = if dense { 1 } else { 2 };
         let header = Rect::new(inner.x, inner.y, inner.width, header_height);
         let search = Rect::new(inner.x, header.bottom(), inner.width, search_height);

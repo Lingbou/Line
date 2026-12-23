@@ -136,11 +136,13 @@ line --help
 | `↑` / `↓` or `←` / `→` | Select connection |
 | `Enter` | Connect via SSH |
 | `Type text` | Filter connections by name, user, or host |
-| `Esc` | Clear filter |
+| `Esc` | Cancel running checks, clear filter, or dismiss a modal |
 | `Ctrl+T` | Add connection |
 | `Ctrl+E` | Edit selected connection |
 | `Ctrl+D` | Delete selected connection |
 | `Ctrl+F` | Transfer a file or directory to / from the selected connection |
+| `Ctrl+H` | Check the selected connection's health |
+| `Ctrl+R` | Check all currently visible connections |
 | `Ctrl+C` | Quit |
 | `Home` / `End` | Jump to first / last connection |
 | `PageUp` / `PageDown` | Scroll by 5 connections |
@@ -202,6 +204,14 @@ When forwards are present Line passes `-o ExitOnForwardFailure=yes`. A bind conf
 `Ctrl+F` opens a transfer dialog for the selected connection. Choose Upload or Download, then enter the local and remote paths. Line runs the system `scp` client with the profile's authentication and jump chain, suspends the TUI so its progress meter is visible, and resumes it afterward. Cancelling with Ctrl-C stops the transfer process tree.
 
 The CLI exposes the same one-shot operation as `line upload <profile> <local> <remote>` and `line download <profile> <remote> <local>`. Transfers are recursive (`scp -r`), so directories work as well as files.
+
+### Health Checks
+
+Press `Ctrl+H` to check the selected connection or `Ctrl+R` to check every connection currently visible under the search filter. Checks are never automatic and never run in the background.
+
+A check performs the same OpenSSH authentication, host-key policy, and jump chain as a real connection, then runs the harmless remote command `exit 0` with `-T`. It does not open a shell or bind port forwards. Results appear beside each connection as `HEALTHY`, `AUTH FAIL`, `TIMED OUT`, `UNREACH`, `HOST KEY`, `FAILED`, or `CANCELLED`.
+
+Line runs at most four checks concurrently and gives each profile a 12-second hard deadline. Press `Esc` while checks are running to cancel them. Results are kept only in memory and are discarded when a connection is edited or replaced.
 
 ## OpenSSH Behavior
 

@@ -53,6 +53,8 @@ impl App {
                 MouseTarget::Transfer => {
                     self.begin_transfer();
                 }
+                MouseTarget::CheckHealth => return self.check_selected_health(),
+                MouseTarget::CheckAllHealth => return self.check_visible_health(),
                 _ => {}
             },
             Screen::Form => match target {

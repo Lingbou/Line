@@ -7,6 +7,7 @@ mod linux {
         os::unix::process::CommandExt,
         path::{Path, PathBuf},
         process::{Child, Command, Output, Stdio},
+        sync::atomic::{AtomicU64, Ordering},
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
@@ -14,7 +15,7 @@ mod linux {
     use line::config::{
         AuthMethod, ConfigStore, JumpHop, PortForward, Profile, ProfileHop, Profiles,
     };
-    use line::ssh::{SshRunner, TransferDirection};
+    use line::ssh::{HealthStatus, SshRunner, TransferDirection};
     use tempfile::TempDir;
 
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -210,6 +211,40 @@ mod linux {
             fs::read(&download_path).expect("read download"),
             b"uploaded through jump\n"
         );
+    }
+
+    #[test]
+    fn line_checks_health_through_a_jump_host_and_reports_rejected_credentials() {
+        let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
+            return;
+        };
+        fixture.use_saved_profile_hop();
+        let runner = SshRunner::new(&fixture.line_root).expect("runner");
+        let store = ConfigStore::at(&fixture.line_root);
+
+        let profile = store
+            .load()
+            .expect("load profiles")
+            .by_id("target")
+            .expect("target profile")
+            .clone();
+        assert_eq!(
+            runner.check_health(&profile).expect("health invocation"),
+            HealthStatus::Healthy
+        );
+
+        fixture.use_unauthorized_identity();
+        let profile = store
+            .load()
+            .expect("reload profiles")
+            .by_id("target")
+            .expect("target profile")
+            .clone();
+        assert_eq!(
+            runner.check_health(&profile).expect("health invocation"),
+            HealthStatus::AuthenticationFailed
+        );
+        fixture.assert_no_lingering_ssh();
     }
 
     #[test]
@@ -988,10 +1023,19 @@ mod linux {
     }
 
     fn unique_suffix() -> String {
+        static NEXT_SUFFIX: AtomicU64 = AtomicU64::new(0);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        format!("{}-{nanos}", std::process::id())
+        let sequence = NEXT_SUFFIX.fetch_add(1, Ordering::Relaxed);
+        format!("{}-{nanos}-{sequence}", std::process::id())
+    }
+
+    #[test]
+    fn fixture_suffixes_are_unique_within_one_process() {
+        let suffixes: std::collections::HashSet<String> =
+            (0..64).map(|_| unique_suffix()).collect();
+        assert_eq!(suffixes.len(), 64);
     }
 }

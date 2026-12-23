@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::{AuthMethod, Profile};
 
 use super::{
-    AuthDraft, FormField, FormState, KeyChoice, KeySource, MouseRegions, Screen, TransferState,
+    AuthDraft, FormField, FormState, HealthState, KeyChoice, KeySource, MouseRegions, Screen,
+    TransferState,
     helpers::{next_default_name, path_to_string},
 };
 
@@ -18,6 +20,7 @@ pub struct App {
     pub(super) form: Option<FormState>,
     pub(super) form_conflict: bool,
     pub(super) transfer: Option<TransferState>,
+    pub(super) health: HashMap<String, HealthState>,
     pub(super) delete_target: Option<usize>,
     pub(super) delete_key_target: Option<PathBuf>,
     pub(super) error_message: Option<String>,
@@ -58,6 +61,7 @@ impl App {
             form: None,
             form_conflict: false,
             transfer: None,
+            health: HashMap::new(),
             delete_target: None,
             delete_key_target: None,
             error_message: None,
@@ -153,6 +157,8 @@ impl App {
     }
 
     pub fn set_profiles(&mut self, profiles: Vec<Profile>) {
+        let previous = std::mem::take(&mut self.profiles);
+        self.retain_health_for_profiles(&previous, &profiles);
         self.profiles = profiles;
         if let Some(form) = self.form.as_mut()
             && let Some(id) = form.profile_id.as_deref()
@@ -223,6 +229,7 @@ impl App {
 
     /// Complete a save operation performed by the adapter.
     pub fn finish_save(&mut self, profile: Profile) {
+        self.invalidate_health_for_profile(&profile.id);
         if let Some(index) = self.profiles.iter().position(|item| item.id == profile.id) {
             self.profiles[index] = profile;
             self.selected = index;
@@ -241,6 +248,7 @@ impl App {
 
     /// Complete a delete operation performed by the adapter.
     pub fn finish_delete(&mut self, id: &str) {
+        self.invalidate_health_for_profile(id);
         if let Some(index) = self.profiles.iter().position(|item| item.id == id) {
             self.profiles.remove(index);
             self.selected = self.selected.min(self.profiles.len().saturating_sub(1));
