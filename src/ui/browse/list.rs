@@ -226,14 +226,14 @@ pub(super) fn endpoint(profile: &Profile) -> String {
 
 /// Calculated geometry for tabular connection row items.
 ///
-/// In wide terminals (`width >= 66`), rows are drawn in a single line using a
+/// In wide terminals (`width >= 68`), rows are drawn in a single line using a
 /// 4-column layout: `CONNECTION` -> `AUTH` -> `DESTINATION` -> `HEALTH`.
 ///
 /// Placing the short, fixed-width `AUTH` tag (`KEY` / `PWD`) immediately after
 /// the connection name allows the variable-length `DESTINATION` (`user@host:port`)
 /// to stretch naturally to the right without leaving a wide visual void.
 ///
-/// In narrow terminals (`width < 66`), `endpoint` is `None` and each entry takes
+/// In narrow terminals (`width < 68`), `endpoint` is `None` and each entry takes
 /// two visual rows: row 1 displays the name and right-aligned auth tag, and row 2
 /// displays the destination address with any health result at the right edge.
 struct Columns {
@@ -250,19 +250,26 @@ impl Columns {
     /// between 26 and 40 columns) so long hostnames and CJK identifiers remain
     /// readable without crowding out the destination address.
     fn new(area: Rect) -> Self {
-        let health_width = 9;
+        let health_width = 11;
         let health = Rect::new(
             area.right().saturating_sub(health_width),
             area.y,
             health_width,
             1,
         );
-        if area.width >= 66 {
-            let available = area.width.saturating_sub(10);
-            let name_width = ((available as u32 * 42) / 100).clamp(26, 40) as u16;
+        if area.width >= 68 {
+            // At the smallest one-line table, trade one name column for the
+            // 11-wide health status so realistic user@host:port endpoints do
+            // not truncate.
+            let compact_table = area.width < 76;
+            let available = area
+                .width
+                .saturating_sub(if compact_table { 12 } else { 10 });
+            let min_name_width = if compact_table { 25 } else { 26 };
+            let name_width = ((available as u32 * 42) / 100).clamp(min_name_width, 40) as u16;
             let name = Rect::new(area.x + 2, area.y, name_width, 1);
             let auth = Rect::new(name.right() + 2, area.y, 4, 1);
-            let endpoint_x = auth.right() + 2;
+            let endpoint_x = auth.right() + 1;
             let endpoint_width = health.x.saturating_sub(endpoint_x + 1);
             let endpoint = Some(Rect::new(endpoint_x, area.y, endpoint_width, 1));
             Self {

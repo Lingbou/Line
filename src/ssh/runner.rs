@@ -713,7 +713,11 @@ pub(super) fn ensure_supported_openssh(program: &Path) -> Result<(), SshError> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let Some((major, minor)) = parse_openssh_version(&text) else {
+    validate_openssh_version(&text)
+}
+
+pub(super) fn validate_openssh_version(text: &str) -> Result<(), SshError> {
+    let Some((major, minor)) = parse_openssh_version(text) else {
         return Err(SshError::UnsupportedVersion(text.trim().to_owned()));
     };
     if (major, minor) < (8, 4) {

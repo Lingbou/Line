@@ -1,13 +1,14 @@
 use std::{
     collections::VecDeque,
+    io,
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::{
@@ -17,11 +18,8 @@ use crate::{
 
 use super::{
     SessionResult, SshError, SshRunner, is_host_key_changed,
-    process::{
-        collect_stderr, prepare_line_directory, session_result, spawn_stderr_reader,
-        wait_for_child_until,
-    },
-    runner::{ensure_supported_openssh, spawn_openssh},
+    process::{prepare_line_directory, session_result, spawn_tail_stream, wait_for_child_until},
+    runner::{spawn_openssh, validate_openssh_version},
 };
 
 /// Maximum number of saved profiles probed at the same time.
@@ -63,7 +61,7 @@ impl HealthStatus {
             Self::Healthy => "HEALTHY",
             Self::AuthenticationFailed => "AUTH FAIL",
             Self::TimedOut => "TIMED OUT",
-            Self::Unreachable => "UNREACH",
+            Self::Unreachable => "UNREACHABLE",
             Self::HostKeyChanged => "HOST KEY",
             Self::Failed => "FAILED",
             Self::Cancelled => "CANCELLED",
@@ -127,6 +125,19 @@ impl Drop for HealthCheckBatch {
     fn drop(&mut self) {
         self.cancel();
     }
+}
+
+enum StreamOutcome {
+    Ready(io::Result<Vec<u8>>),
+    Cancelled,
+    TimedOut,
+    Panicked,
+}
+
+enum VersionGate {
+    Supported,
+    Cancelled,
+    TimedOut,
 }
 
 impl SshRunner {
@@ -214,6 +225,7 @@ impl SshRunner {
         cancel: Option<&AtomicBool>,
         timeout: Duration,
     ) -> Result<HealthStatus, SshError> {
+        let deadline = Instant::now() + timeout;
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             return Ok(HealthStatus::Cancelled);
         }
@@ -224,9 +236,19 @@ impl SshRunner {
             return Err(SshError::SavedPasswordsUnsupported);
         }
         if self.probe_version && matches!(profile.auth, AuthMethod::Password { .. }) {
-            ensure_supported_openssh(&self.ssh_program)?;
+            match self.check_password_capability(cancel, deadline)? {
+                VersionGate::Supported => {}
+                VersionGate::Cancelled => return Ok(HealthStatus::Cancelled),
+                VersionGate::TimedOut => return Ok(HealthStatus::TimedOut),
+            }
+        }
+        if Instant::now() >= deadline {
+            return Ok(HealthStatus::TimedOut);
         }
         prepare_line_directory(&self.line_dir)?;
+        if Instant::now() >= deadline {
+            return Ok(HealthStatus::TimedOut);
+        }
 
         let mut command = Command::new(&self.ssh_program);
         self.configure_health_command(&mut command, profile)?;
@@ -244,21 +266,120 @@ impl SshRunner {
             .stderr
             .take()
             .expect("stderr was configured as piped before spawning ssh");
-        let reader = spawn_stderr_reader(stderr, false);
-        let outcome = wait_for_child_until(&mut child, cancel, Some(timeout))?;
+        let stderr_stream = spawn_tail_stream(stderr, false);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let outcome = wait_for_child_until(&mut child, cancel, Some(remaining))?;
         if outcome.cancelled {
-            drop(reader);
             return Ok(HealthStatus::Cancelled);
         }
         if outcome.timed_out {
-            drop(reader);
             return Ok(HealthStatus::TimedOut);
         }
-        let stderr_tail = collect_stderr(reader)?;
+        let stderr_tail = match wait_for_stream(&stderr_stream, cancel, deadline) {
+            StreamOutcome::Ready(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+            StreamOutcome::Ready(Err(error)) => return Err(SshError::ReadStderr(error)),
+            StreamOutcome::Cancelled => return Ok(HealthStatus::Cancelled),
+            StreamOutcome::TimedOut => return Ok(HealthStatus::TimedOut),
+            StreamOutcome::Panicked => return Err(SshError::StderrReaderPanicked),
+        };
         Ok(classify_health_result(&session_result(
             outcome.status,
             stderr_tail,
         )))
+    }
+
+    fn check_password_capability(
+        &self,
+        cancel: Option<&AtomicBool>,
+        deadline: Instant,
+    ) -> Result<VersionGate, SshError> {
+        let mut probe = Command::new(&self.ssh_program);
+        probe.arg("-V");
+        probe.stdin(Stdio::null());
+        probe.stdout(Stdio::piped());
+        probe.stderr(Stdio::piped());
+        platform::current().reset_child_signals(&mut probe);
+
+        let mut child = spawn_openssh(&mut probe)?;
+        let stdout = spawn_tail_stream(
+            child
+                .stdout
+                .take()
+                .expect("stdout was configured as piped before probing ssh"),
+            false,
+        );
+        let stderr = spawn_tail_stream(
+            child
+                .stderr
+                .take()
+                .expect("stderr was configured as piped before probing ssh"),
+            false,
+        );
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let outcome = wait_for_child_until(&mut child, cancel, Some(remaining))?;
+        if outcome.cancelled {
+            return Ok(VersionGate::Cancelled);
+        }
+        if outcome.timed_out {
+            return Ok(VersionGate::TimedOut);
+        }
+
+        let stdout = match wait_for_stream(&stdout, cancel, deadline) {
+            StreamOutcome::Ready(Ok(bytes)) => bytes,
+            StreamOutcome::Ready(Err(error)) => return Err(SshError::VersionProbe(error)),
+            StreamOutcome::Cancelled => return Ok(VersionGate::Cancelled),
+            StreamOutcome::TimedOut => return Ok(VersionGate::TimedOut),
+            StreamOutcome::Panicked => {
+                return Err(SshError::VersionProbe(io::Error::other(
+                    "OpenSSH version stdout reader terminated unexpectedly",
+                )));
+            }
+        };
+        let stderr = match wait_for_stream(&stderr, cancel, deadline) {
+            StreamOutcome::Ready(Ok(bytes)) => bytes,
+            StreamOutcome::Ready(Err(error)) => return Err(SshError::VersionProbe(error)),
+            StreamOutcome::Cancelled => return Ok(VersionGate::Cancelled),
+            StreamOutcome::TimedOut => return Ok(VersionGate::TimedOut),
+            StreamOutcome::Panicked => {
+                return Err(SshError::VersionProbe(io::Error::other(
+                    "OpenSSH version stderr reader terminated unexpectedly",
+                )));
+            }
+        };
+
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+        validate_openssh_version(&text)?;
+        Ok(VersionGate::Supported)
+    }
+}
+
+fn wait_for_stream(
+    receiver: &Receiver<io::Result<Vec<u8>>>,
+    cancel: Option<&AtomicBool>,
+    deadline: Instant,
+) -> StreamOutcome {
+    loop {
+        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            return StreamOutcome::Cancelled;
+        }
+        match receiver.try_recv() {
+            Ok(result) => return StreamOutcome::Ready(result),
+            Err(TryRecvError::Disconnected) => return StreamOutcome::Panicked,
+            Err(TryRecvError::Empty) => {}
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return StreamOutcome::TimedOut;
+        }
+        match receiver.recv_timeout(remaining.min(Duration::from_millis(25))) {
+            Ok(result) => return StreamOutcome::Ready(result),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return StreamOutcome::Panicked,
+        }
     }
 }
 
@@ -511,6 +632,76 @@ mod unix_tests {
         let started = Instant::now();
         let status = runner
             .check_health_inner(&key_profile("target"), None, Duration::from_millis(150))
+            .unwrap();
+
+        assert_eq!(status, HealthStatus::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        wait_for_pids(&record, 2);
+        assert_processes_exit(&read_pids(&record));
+    }
+
+    #[test]
+    fn health_check_deadline_covers_a_descendant_holding_stderr() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("pids");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            sleep 5 &
+            printf '%s\n' "$!" > "$RECORD"
+            exit 0
+            "#,
+        );
+        let runner = SshRunner::for_test(dir.path().join("line"), fake, "ssh-keygen", "/bin/false");
+
+        let started = Instant::now();
+        let status = runner
+            .check_health_inner(&key_profile("target"), None, Duration::from_millis(200))
+            .unwrap();
+
+        assert_eq!(status, HealthStatus::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "stderr holder kept the probe past its deadline"
+        );
+        wait_for_pids(&record, 1);
+        let pids = read_pids(&record);
+        for pid in &pids {
+            unsafe {
+                libc::kill(*pid, libc::SIGKILL);
+            }
+        }
+        assert_processes_exit(&pids);
+    }
+
+    #[test]
+    fn health_check_deadline_covers_the_password_version_probe() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("pids");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            if [ "$1" = "-V" ]; then
+                printf '%s\n' "$$" > "$RECORD"
+                sleep 30 &
+                printf '%s\n' "$!" >> "$RECORD"
+                wait
+            fi
+            exit 0
+            "#,
+        );
+        let mut runner =
+            SshRunner::for_test(dir.path().join("line"), fake, "ssh-keygen", "/bin/false");
+        runner.probe_version = true;
+        let target = profile(AuthMethod::Password {
+            password: "secret".into(),
+        });
+
+        let started = Instant::now();
+        let status = runner
+            .check_health_inner(&target, None, Duration::from_millis(150))
             .unwrap();
 
         assert_eq!(status, HealthStatus::TimedOut);

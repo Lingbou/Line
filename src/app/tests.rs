@@ -210,8 +210,8 @@ fn ctrl_h_and_ctrl_r_request_explicit_health_checks() {
     );
     assert_eq!(
         app.health_state("1"),
-        None,
-        "starting a new batch clears superseded checks"
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Cancelled)),
+        "starting a new batch marks superseded checks as cancelled"
     );
     assert_eq!(app.health_state("2"), Some(HealthState::Checking));
 }
@@ -230,7 +230,11 @@ fn escape_cancels_running_health_checks_before_clearing_the_filter() {
         AppAction::CancelHealthChecks
     );
     assert_eq!(app.browse_query(), "one");
-    assert_eq!(app.health_state("1"), None);
+    assert_eq!(
+        app.health_state("1"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Cancelled))
+    );
+    assert!(!app.is_checking_health());
     assert_eq!(app.status_message(), Some("Health checks cancelled"));
 
     assert_eq!(
@@ -277,6 +281,46 @@ fn clearing_in_flight_checks_does_not_leave_checking_rows() {
     app.clear_checking_health();
     assert_eq!(app.health_state("1"), None);
     assert_eq!(app.health_state("2"), None);
+    assert!(!app.is_checking_health());
+}
+
+#[test]
+fn active_batch_remains_cancellable_after_its_row_is_invalidated() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    let mut changed = app.profiles()[0].clone();
+    changed.host = "changed.example.com".into();
+    app.set_profiles(vec![changed]);
+    assert_eq!(app.health_state("1"), None);
+    assert!(
+        app.is_checking_health(),
+        "the runtime batch is still active even without a visible badge"
+    );
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::CancelHealthChecks
+    );
+    assert!(!app.is_checking_health());
+}
+
+#[test]
+fn finishing_a_batch_clears_the_active_flag() {
+    let mut app = App::new(vec![profile("1", "one")]);
+    app.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    app.finish_health_check("1", crate::ssh::HealthStatus::Healthy);
+    assert!(app.is_checking_health());
+    app.finish_health_batch();
+    assert!(!app.is_checking_health());
+
+    let mut unfinished = App::new(vec![profile("2", "two")]);
+    unfinished.handle_key(key(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    unfinished.finish_health_batch();
+    assert_eq!(
+        unfinished.health_state("2"),
+        Some(HealthState::Finished(crate::ssh::HealthStatus::Failed)),
+        "a closed batch must not leave a row checking forever"
+    );
 }
 
 #[test]

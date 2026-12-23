@@ -506,6 +506,21 @@ fn health_states_render_in_the_connection_list() {
 }
 
 #[test]
+fn cancelled_health_checks_remain_visible_in_rows() {
+    let mut app = App::new(vec![profile("Production")]);
+    app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL));
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        AppAction::CancelHealthChecks
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    assert!(rendered_text(&terminal).contains("CANCELLED"));
+}
+
+#[test]
 fn wide_browse_actions_show_health_shortcuts_and_mouse_targets() {
     let mut app = App::new(vec![profile("Production"), profile("Staging")]);
     let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();

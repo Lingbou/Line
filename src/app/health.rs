@@ -15,9 +15,11 @@ impl App {
     /// Whether any health check in the current batch is still running.
     #[must_use]
     pub fn is_checking_health(&self) -> bool {
-        self.health
-            .values()
-            .any(|state| matches!(state, HealthState::Checking))
+        self.health_batch_active
+            || self
+                .health
+                .values()
+                .any(|state| matches!(state, HealthState::Checking))
     }
 
     /// Apply a result from the runtime. Late results for superseded,
@@ -37,6 +39,17 @@ impl App {
     pub fn clear_checking_health(&mut self) {
         self.health
             .retain(|_, state| !matches!(state, HealthState::Checking));
+        self.health_batch_active = false;
+    }
+
+    /// Mark the runtime's active health-check batch as complete.
+    pub fn finish_health_batch(&mut self) {
+        self.health_batch_active = false;
+        for state in self.health.values_mut() {
+            if matches!(state, HealthState::Checking) {
+                *state = HealthState::Finished(HealthStatus::Failed);
+            }
+        }
     }
 
     pub(super) fn retain_health_for_profiles(&mut self, previous: &[Profile], current: &[Profile]) {
@@ -100,10 +113,11 @@ impl App {
         if ids.is_empty() {
             return AppAction::None;
         }
-        self.clear_checking_health();
+        self.mark_checking_as_cancelled();
         for id in &ids {
             self.health.insert(id.clone(), HealthState::Checking);
         }
+        self.health_batch_active = true;
         self.status_message = None;
         AppAction::CheckHealth(ids)
     }
@@ -112,9 +126,18 @@ impl App {
         if !self.is_checking_health() {
             return AppAction::None;
         }
-        self.clear_checking_health();
+        self.mark_checking_as_cancelled();
+        self.health_batch_active = false;
         self.status_message = Some("Health checks cancelled".into());
         AppAction::CancelHealthChecks
+    }
+
+    fn mark_checking_as_cancelled(&mut self) {
+        for state in self.health.values_mut() {
+            if matches!(state, HealthState::Checking) {
+                *state = HealthState::Finished(HealthStatus::Cancelled);
+            }
+        }
     }
 }
 

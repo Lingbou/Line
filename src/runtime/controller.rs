@@ -11,12 +11,13 @@ use crossterm::event::{self, Event, KeyEventKind};
 use line::{
     app::{App, AppAction},
     config::ConfigStore,
-    ssh::{HealthCheckBatch, SshRunner},
+    ssh::SshRunner,
     ui,
 };
 
 use super::{
     DynError,
+    health::HealthChecks,
     path::complete_path,
     persistence::{
         delete_profile, load_with_recovery, maybe_recover_runtime_config, refresh_key_choices,
@@ -61,13 +62,13 @@ pub(crate) fn run() -> Result<(), DynError> {
     refresh_key_choices(&store, &mut app)?;
 
     let mut terminal = TuiSession::enter()?;
-    let mut health_checks: Option<HealthCheckBatch> = None;
+    let mut health_checks = HealthChecks::default();
     terminal.draw(|frame| ui::draw(frame, &mut app))?;
     loop {
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        let poll_interval = if health_checks.is_some() {
+        let poll_interval = if health_checks.is_active() {
             Duration::from_millis(25)
         } else {
             Duration::from_millis(250)
@@ -93,7 +94,7 @@ pub(crate) fn run() -> Result<(), DynError> {
                             if let Some(restored) =
                                 maybe_recover_runtime_config(&store, &mut terminal, &shutdown)?
                             {
-                                health_checks = None;
+                                health_checks.stop(&mut app);
                                 app = App::new(restored.profiles);
                                 refresh_key_choices(&store, &mut app)?;
                                 app.set_status("Restored profiles.json.bak");
@@ -123,7 +124,7 @@ pub(crate) fn run() -> Result<(), DynError> {
                             if let Some(restored) =
                                 maybe_recover_runtime_config(&store, &mut terminal, &shutdown)?
                             {
-                                health_checks = None;
+                                health_checks.stop(&mut app);
                                 app = App::new(restored.profiles);
                                 refresh_key_choices(&store, &mut app)?;
                                 app.set_status("Restored profiles.json.bak");
@@ -163,17 +164,14 @@ pub(crate) fn run() -> Result<(), DynError> {
                         }
                     }
                     AppAction::Connect(id) => {
-                        health_checks = None;
-                        app.clear_checking_health();
+                        health_checks.stop(&mut app);
                         connect(&store, &runner, &mut terminal, &mut app, &id, &shutdown)?;
                     }
                     AppAction::Transfer(request) => {
-                        health_checks = None;
-                        app.clear_checking_health();
+                        health_checks.stop(&mut app);
                         transfer(&store, &runner, &mut terminal, &mut app, request, &shutdown)?;
                     }
                     AppAction::CheckHealth(ids) => {
-                        health_checks = None;
                         let profiles = ids
                             .iter()
                             .filter_map(|id| {
@@ -184,29 +182,18 @@ pub(crate) fn run() -> Result<(), DynError> {
                             })
                             .collect::<Vec<_>>();
                         if profiles.is_empty() {
-                            app.clear_checking_health();
+                            health_checks.stop(&mut app);
                         } else {
-                            health_checks = Some(runner.start_health_checks(profiles));
+                            health_checks.start(&runner, profiles);
                         }
                     }
                     AppAction::CancelHealthChecks => {
-                        health_checks = None;
+                        health_checks.cancel();
                     }
                 }
             }
         }
-        let finished = if let Some(batch) = health_checks.as_mut() {
-            while let Some(update) = batch.try_recv() {
-                app.finish_health_check(&update.profile_id, update.status);
-                redraw = true;
-            }
-            batch.is_finished()
-        } else {
-            false
-        };
-        if finished {
-            health_checks = None;
-        }
+        redraw |= health_checks.apply_results(&mut app);
         if redraw {
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
         }

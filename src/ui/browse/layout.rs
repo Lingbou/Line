@@ -20,7 +20,7 @@ impl BrowseLayout {
         let margin = if area.width >= 80 { 4 } else { 0 };
         let width = area.width.saturating_sub(margin).min(104);
         let inner_width = width.saturating_sub(4);
-        let narrow = inner_width < 66;
+        let narrow = inner_width < 68;
         let stacked_actions = narrow || inner_width < 90;
         let row_height = if narrow { 2 } else { 1 };
         let chrome_height = if narrow { 11 } else { 14 };

@@ -20,10 +20,13 @@ filter. No profile is checked at startup or on a timer. Results live only in
 memory and are discarded when their profile changes or the process exits.
 
 Batches use at most four worker threads. Each profile has a 12-second hard
-deadline in addition to OpenSSH's existing 10-second connection timeout. A
-timed-out or cancelled worker terminates its entire OpenSSH process tree.
-`Esc` cancels an active batch before clearing a search filter, and quitting
-the application also cancels all workers.
+deadline covering version probing, authentication setup, the remote command,
+and draining diagnostics, in addition to OpenSSH's existing 10-second
+connection timeout. A timed-out or cancelled worker terminates a live
+OpenSSH process tree, and a descendant holding an output pipe cannot keep the
+worker blocked past the deadline. `Esc` cancels an active batch before
+clearing a search filter, and quitting the application also cancels all
+workers.
 
 The result distinguishes a healthy probe, rejected credentials, a timeout, an
 unreachable endpoint (including a failed jump hop or DNS/TCP failure), a

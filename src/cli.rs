@@ -168,8 +168,8 @@ TUI SHORTCUTS:
     Ctrl+E                        Edit selected connection
     Ctrl+D                        Delete selected connection
     Ctrl+F                        Transfer a file to / from selected server
-    Ctrl+H                        Check selected server's health
-    Ctrl+R                        Check all visible servers' health
+    Ctrl+H                        Check selected connection's health
+    Ctrl+R                        Check all visible connections' health
     Ctrl+C                        Quit
     Esc                           Clear filter / cancel checks / dismiss modal"
     );

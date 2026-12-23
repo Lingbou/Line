@@ -3,7 +3,10 @@ use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -64,46 +67,68 @@ pub(super) fn destination(profile: &Profile) -> String {
 }
 
 pub(super) fn spawn_stderr_reader(
-    mut stderr: ChildStderr,
+    stderr: ChildStderr,
     forward_live: bool,
 ) -> JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || read_tail(stderr, forward_live))
+}
+
+/// Read an output stream on a helper thread and deliver its bounded tail over
+/// a channel.
+///
+/// Unlike joining a reader thread directly, receiving from this channel can
+/// observe cancellation and a wall-clock deadline. Background probes use it
+/// so a descendant that inherits a pipe cannot keep a worker blocked forever.
+pub(super) fn spawn_tail_stream<R>(
+    mut reader: R,
+    forward_live: bool,
+) -> Receiver<io::Result<Vec<u8>>>
+where
+    R: Read + Send + 'static,
+{
+    let (sender, receiver) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let mut tail = Vec::with_capacity(STDERR_TAIL_LIMIT);
-        let mut buffer = [0_u8; 8192];
+        let _ = sender.send(read_tail(&mut reader, forward_live));
+    });
+    receiver
+}
 
-        loop {
-            let bytes_read = stderr.read(&mut buffer)?;
-            if bytes_read == 0 {
-                break;
-            }
+fn read_tail(mut reader: impl Read, forward_live: bool) -> io::Result<Vec<u8>> {
+    let mut tail = Vec::with_capacity(STDERR_TAIL_LIMIT);
+    let mut buffer = [0_u8; 8192];
 
-            // Forward diagnostics as they arrive. This must not depend on
-            // stderr being a terminal: direct CLI users may redirect it to a
-            // file or pipe. A closed parent stderr must not prevent us from
-            // draining the pipe and allowing ssh to exit.
-            if forward_live {
-                let mut output = io::stderr().lock();
-                let _ = output.write_all(&buffer[..bytes_read]);
-                let _ = output.flush();
-            }
-
-            if bytes_read >= STDERR_TAIL_LIMIT {
-                tail.clear();
-                tail.extend_from_slice(&buffer[bytes_read - STDERR_TAIL_LIMIT..bytes_read]);
-            } else {
-                let overflow = tail
-                    .len()
-                    .saturating_add(bytes_read)
-                    .saturating_sub(STDERR_TAIL_LIMIT);
-                if overflow > 0 {
-                    tail.drain(..overflow);
-                }
-                tail.extend_from_slice(&buffer[..bytes_read]);
-            }
+    loop {
+        let bytes_read = reader.read(&mut buffer)?;
+        if bytes_read == 0 {
+            break;
         }
 
-        Ok(tail)
-    })
+        // Forward diagnostics as they arrive. This must not depend on
+        // stderr being a terminal: direct CLI users may redirect it to a
+        // file or pipe. A closed parent stderr must not prevent us from
+        // draining the pipe and allowing ssh to exit.
+        if forward_live {
+            let mut output = io::stderr().lock();
+            let _ = output.write_all(&buffer[..bytes_read]);
+            let _ = output.flush();
+        }
+
+        if bytes_read >= STDERR_TAIL_LIMIT {
+            tail.clear();
+            tail.extend_from_slice(&buffer[bytes_read - STDERR_TAIL_LIMIT..bytes_read]);
+        } else {
+            let overflow = tail
+                .len()
+                .saturating_add(bytes_read)
+                .saturating_sub(STDERR_TAIL_LIMIT);
+            if overflow > 0 {
+                tail.drain(..overflow);
+            }
+            tail.extend_from_slice(&buffer[..bytes_read]);
+        }
+    }
+
+    Ok(tail)
 }
 
 pub(super) fn wait_for_child(

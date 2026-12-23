@@ -4,6 +4,7 @@
 //! path completion, recovery prompts, and SSH handoff remain internal seams.
 
 mod controller;
+mod health;
 mod path;
 mod persistence;
 mod session;
