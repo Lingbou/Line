@@ -1165,16 +1165,21 @@ mod tests {
         });
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !record.exists() && std::time::Instant::now() < deadline {
+        let pids = loop {
+            let pids: Vec<i32> = fs::read_to_string(&record)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.parse().ok())
+                .collect();
+            if pids.len() == 2 {
+                break pids;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "fake scp did not record shell and sleep pids: {pids:?}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(record.exists(), "fake scp did not start");
-        let pids: Vec<i32> = fs::read_to_string(&record)
-            .expect("recorded pids")
-            .lines()
-            .filter_map(|line| line.parse().ok())
-            .collect();
-        assert_eq!(pids.len(), 2, "expected shell and sleep pids");
+        };
 
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         let result = handle
