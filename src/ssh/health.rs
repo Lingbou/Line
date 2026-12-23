@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     SessionResult, SshError, SshRunner, is_host_key_changed,
-    probe::{ProbeProcessGroup, StreamOutcome, VersionGate, wait_for_stream},
+    probe::{IsolatedProcessGroup, StreamOutcome, VersionGate, wait_for_stream},
     process::{prepare_line_directory, session_result, spawn_tail_stream, wait_for_child_until},
     runner::spawn_openssh,
 };
@@ -250,7 +250,7 @@ impl SshRunner {
         platform::current().reset_child_signals(&mut command);
 
         let mut child = spawn_openssh(&mut command)?;
-        let _process_group = ProbeProcessGroup::new(child.id());
+        let _process_group = IsolatedProcessGroup::new(child.id());
         let stderr = child
             .stderr
             .take()

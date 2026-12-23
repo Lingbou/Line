@@ -7,7 +7,10 @@ mod linux {
         os::unix::process::CommandExt,
         path::{Path, PathBuf},
         process::{Child, Command, Output, Stdio},
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        },
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
@@ -277,6 +280,21 @@ mod linux {
             .run_command_with_timeout(&profile, "sleep 30", Duration::from_millis(500))
             .expect("timeout command");
         assert!(timed_out.timed_out, "{timed_out:?}");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_runner = runner.clone();
+        let worker_profile = profile.clone();
+        let worker = thread::spawn(move || {
+            worker_runner.run_command_with_cancel(&worker_profile, "sleep 30", &worker_cancel)
+        });
+        thread::sleep(Duration::from_millis(300));
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled = worker
+            .join()
+            .expect("cancel worker")
+            .expect("cancel command");
+        assert!(cancelled.cancelled, "{cancelled:?}");
         fixture.assert_no_lingering_ssh();
     }
 

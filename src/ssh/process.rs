@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ExitStatus};
 use std::sync::{
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver},
 };
@@ -79,21 +80,50 @@ pub(super) fn spawn_stderr_reader(
 /// Unlike joining a reader thread directly, receiving from this channel can
 /// observe cancellation and a wall-clock deadline. Background probes use it
 /// so a descendant that inherits a pipe cannot keep a worker blocked forever.
-pub(super) fn spawn_tail_stream<R>(
-    mut reader: R,
-    forward_live: bool,
-) -> Receiver<io::Result<Vec<u8>>>
+pub(super) fn spawn_tail_stream<R>(mut reader: R, forward_live: bool) -> TailStream
 where
     R: Read + Send + 'static,
 {
     let (sender, receiver) = mpsc::sync_channel(1);
+    let snapshot = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&snapshot);
     thread::spawn(move || {
-        let _ = sender.send(read_tail(&mut reader, forward_live));
+        let _ = sender.send(read_tail_with_snapshot(
+            &mut reader,
+            forward_live,
+            Some(&writer),
+        ));
     });
-    receiver
+    TailStream { receiver, snapshot }
 }
 
-fn read_tail(mut reader: impl Read, forward_live: bool) -> io::Result<Vec<u8>> {
+/// A bounded output stream plus a live snapshot of the bytes read so far.
+pub(super) struct TailStream {
+    pub(super) receiver: Receiver<io::Result<Vec<u8>>>,
+    snapshot: Arc<Mutex<Vec<u8>>>,
+}
+
+impl TailStream {
+    /// Copy the current bounded tail without waiting for EOF. A terminated
+    /// command may still have output that has already been consumed by the
+    /// reader thread.
+    pub(super) fn snapshot(&self) -> Vec<u8> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+fn read_tail(reader: impl Read, forward_live: bool) -> io::Result<Vec<u8>> {
+    read_tail_with_snapshot(reader, forward_live, None)
+}
+
+fn read_tail_with_snapshot(
+    mut reader: impl Read,
+    forward_live: bool,
+    snapshot: Option<&Mutex<Vec<u8>>>,
+) -> io::Result<Vec<u8>> {
     let mut tail = Vec::with_capacity(STDERR_TAIL_LIMIT);
     let mut buffer = [0_u8; 8192];
 
@@ -125,6 +155,11 @@ fn read_tail(mut reader: impl Read, forward_live: bool) -> io::Result<Vec<u8>> {
                 tail.drain(..overflow);
             }
             tail.extend_from_slice(&buffer[..bytes_read]);
+        }
+        if let Some(snapshot) = snapshot {
+            *snapshot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = tail.clone();
         }
     }
 

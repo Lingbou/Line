@@ -141,14 +141,14 @@ impl App {
         let Some(state) = self.batch.as_ref() else {
             return AppAction::None;
         };
-        let command = state.command.trim().to_owned();
+        let command = state.command.clone();
         let selected = state
             .targets
             .iter()
             .filter(|target| target.selected)
             .cloned()
             .collect::<Vec<_>>();
-        let error = if command.is_empty() {
+        let error = if command.trim().is_empty() {
             Some("Command cannot be empty")
         } else if command.chars().any(char::is_control) {
             Some("Command cannot contain control characters")

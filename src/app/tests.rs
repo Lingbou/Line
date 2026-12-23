@@ -1537,6 +1537,17 @@ fn batch_validation_rejects_empty_command_and_empty_selection() {
         app.batch().unwrap().error.as_deref(),
         Some("Command cannot contain control characters")
     );
+    app.batch.as_mut().unwrap().command = "echo ok\n".into();
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::None
+    );
+
+    app.batch.as_mut().unwrap().command = "echo trailing ".into();
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE)),
+        AppAction::RunBatch(BatchRequest { command, .. }) if command == "echo trailing "
+    ));
 }
 
 #[test]

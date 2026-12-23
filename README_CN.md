@@ -220,7 +220,7 @@ Line 最多同时检查四个连接，每个连接有 12 秒硬超时。检查�
 
 命令复用连接的 OpenSSH 认证、主机密钥校验和跳板链，使用 `-T`，不会分配 PTY 或绑定端口转发。最多同时执行四个连接，每个连接有 60 秒硬超时，stdout 和 stderr 各保留最后 16 KiB。
 
-结果界面为每个主机独立显示 `OK`、`EXIT n`、`SIGNAL n`、`TIMED OUT`、`FAILED` 或 `CANCELLED`。选中某一行可查看捕获输出，较长输出可用 `PageUp` / `PageDown` 滚动。命令运行中按 `Esc` 会取消所有进程树；再按一次 `Esc` 返回连接列表。
+结果界面为每个连接独立显示 `OK`、`EXIT n`、`SIGNAL n`、`TIMED OUT`、`FAILED` 或 `CANCELLED`。选中某一行可查看捕获输出，较长输出可用 `PageUp` / `PageDown` 滚动。命令运行中按 `Esc` 会取消所有进程树；再按一次 `Esc` 返回连接列表。
 
 ## OpenSSH 行为说明
 

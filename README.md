@@ -216,11 +216,11 @@ Line runs at most four checks concurrently and gives each profile a 12-second ha
 
 ### Batch Commands
 
-Press `Ctrl+B` to open the Batch Command dialog for the connections currently visible under the search filter. The selected connection starts checked; use `Space` to toggle a target, `A` to toggle all visible targets, and `Tab` to move between the target list and the command field. `Enter` runs the command over every checked connection.
+Press `Ctrl+B` to open the Batch Command dialog for the profiles currently visible under the search filter. The selected profile starts checked; use `Space` to toggle a profile, `A` to toggle all visible profiles, and `Tab` to move between the profile list and the command field. `Enter` runs the command over every checked profile.
 
-Commands run through the same OpenSSH authentication, host-key policy, and jump chain as normal sessions, using `-T` without opening a PTY or binding forwards. At most four commands run concurrently, each host has a 60-second hard deadline, and stdout/stderr each retain their final 16 KiB.
+Commands run through the same OpenSSH authentication, host-key policy, and jump chain as normal sessions, using `-T` without opening a PTY or binding forwards. At most four commands run concurrently, each profile has a 60-second hard deadline, and stdout/stderr each retain their final 16 KiB.
 
-The results screen keeps each host independent: `OK`, `EXIT n`, `SIGNAL n`, `TIMED OUT`, `FAILED`, or `CANCELLED`. Select a row to read its captured output and scroll longer output with `PageUp` / `PageDown`. Press `Esc` while commands are running to cancel every process tree; a second `Esc` returns to the connection list.
+The results screen keeps each profile independent: `OK`, `EXIT n`, `SIGNAL n`, `TIMED OUT`, `FAILED`, or `CANCELLED`. Select a row to read its captured output and scroll longer output with `PageUp` / `PageDown`. Press `Esc` while commands are running to cancel every process tree; a second `Esc` returns to the connection list.
 
 ## OpenSSH Behavior
 

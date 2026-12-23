@@ -17,7 +17,7 @@ use line::{
 
 use super::{
     DynError,
-    batch::BatchCommands,
+    batch::BatchCommandRunner,
     health::HealthChecks,
     path::complete_path,
     persistence::{
@@ -64,7 +64,7 @@ pub(crate) fn run() -> Result<(), DynError> {
 
     let mut terminal = TuiSession::enter()?;
     let mut health_checks = HealthChecks::default();
-    let mut batch_commands = BatchCommands::default();
+    let mut batch_commands = BatchCommandRunner::default();
     terminal.draw(|frame| ui::draw(frame, &mut app))?;
     loop {
         if shutdown.load(Ordering::Relaxed) {

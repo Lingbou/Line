@@ -29,7 +29,7 @@ mod runner;
 
 pub use askpass::askpass_entrypoint;
 pub use batch::{
-    BATCH_COMMAND_MAX_CONCURRENCY, BATCH_COMMAND_TIMEOUT, CommandBatch, CommandResult,
+    BATCH_COMMAND_MAX_CONCURRENCY, BATCH_COMMAND_TIMEOUT, BatchCommandRun, CommandResult,
 };
 pub use health::{HEALTH_CHECK_MAX_CONCURRENCY, HealthCheckBatch, HealthStatus, HealthUpdate};
 pub use host_keys::is_host_key_changed;

@@ -1,16 +1,16 @@
 use line::{
     app::App,
     config::Profile,
-    ssh::{CommandBatch, SshRunner},
+    ssh::{BatchCommandRun, SshRunner},
 };
 
 /// Owns the background batch-command run for the interactive runtime.
 #[derive(Default)]
-pub(super) struct BatchCommands {
-    batch: Option<CommandBatch>,
+pub(super) struct BatchCommandRunner {
+    batch: Option<BatchCommandRun>,
 }
 
-impl BatchCommands {
+impl BatchCommandRunner {
     pub(super) fn is_active(&self) -> bool {
         self.batch.is_some()
     }

@@ -17,8 +17,11 @@ use crate::{
 
 use super::{
     SshError, SshRunner,
-    probe::{ProbeProcessGroup, StreamOutcome, VersionGate, wait_for_stream},
-    process::{exit_status_parts, prepare_line_directory, spawn_tail_stream, wait_for_child_until},
+    probe::{IsolatedProcessGroup, StreamOutcome, VersionGate, wait_for_stream},
+    process::{
+        TailStream, exit_status_parts, prepare_line_directory, spawn_tail_stream,
+        wait_for_child_until,
+    },
     runner::spawn_openssh,
 };
 
@@ -49,12 +52,20 @@ impl CommandResult {
         self.exit_code == Some(0) && self.signal.is_none() && !self.timed_out && !self.cancelled
     }
 
-    fn cancelled(profile_id: &str) -> Self {
-        Self::empty(profile_id, |result| result.cancelled = true)
+    fn cancelled(profile_id: &str, stdout: String, stderr: String) -> Self {
+        Self::empty(profile_id, |result| {
+            result.cancelled = true;
+            result.stdout = stdout;
+            result.stderr = stderr;
+        })
     }
 
-    fn timed_out(profile_id: &str) -> Self {
-        Self::empty(profile_id, |result| result.timed_out = true)
+    fn timed_out(profile_id: &str, stdout: String, stderr: String) -> Self {
+        Self::empty(profile_id, |result| {
+            result.timed_out = true;
+            result.stdout = stdout;
+            result.stderr = stderr;
+        })
     }
 
     fn failed(profile_id: &str, error: impl ToString) -> Self {
@@ -79,14 +90,14 @@ impl CommandResult {
 }
 
 /// A bounded set of background commands started for one explicit TUI action.
-pub struct CommandBatch {
+pub struct BatchCommandRun {
     cancel: Arc<AtomicBool>,
     updates: Receiver<CommandResult>,
     workers: Vec<JoinHandle<()>>,
     finished: bool,
 }
 
-impl CommandBatch {
+impl BatchCommandRun {
     pub fn try_recv(&mut self) -> Option<CommandResult> {
         if self.finished {
             return None;
@@ -116,7 +127,7 @@ impl CommandBatch {
     }
 }
 
-impl Drop for CommandBatch {
+impl Drop for BatchCommandRun {
     fn drop(&mut self) {
         self.cancel();
     }
@@ -150,11 +161,20 @@ impl SshRunner {
 
     /// Start running one command against a list of profiles without blocking.
     #[must_use]
-    pub fn start_command_batch(&self, profiles: Vec<Profile>, command: &str) -> CommandBatch {
+    pub fn start_command_batch(&self, profiles: Vec<Profile>, command: &str) -> BatchCommandRun {
+        self.start_command_batch_inner(profiles, command, BATCH_COMMAND_TIMEOUT)
+    }
+
+    fn start_command_batch_inner(
+        &self,
+        profiles: Vec<Profile>,
+        command: &str,
+        timeout: Duration,
+    ) -> BatchCommandRun {
         let (sender, updates) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         if profiles.is_empty() {
-            return CommandBatch {
+            return BatchCommandRun {
                 cancel,
                 updates,
                 workers: Vec::new(),
@@ -188,7 +208,7 @@ impl SshRunner {
                     };
                     let profile_id = profile.id.clone();
                     let result = runner
-                        .run_command_inner(&profile, &command, Some(&cancel), BATCH_COMMAND_TIMEOUT)
+                        .run_command_inner(&profile, &command, Some(&cancel), timeout)
                         .unwrap_or_else(|error| CommandResult::failed(&profile_id, error));
                     let cancelled = result.cancelled;
                     if sender.send(result).is_err() || cancelled {
@@ -199,7 +219,7 @@ impl SshRunner {
         }
         drop(sender);
 
-        CommandBatch {
+        BatchCommandRun {
             cancel,
             updates,
             workers,
@@ -215,7 +235,11 @@ impl SshRunner {
         timeout: Duration,
     ) -> Result<CommandResult, SshError> {
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-            return Ok(CommandResult::cancelled(&profile.id));
+            return Ok(CommandResult::cancelled(
+                &profile.id,
+                String::new(),
+                String::new(),
+            ));
         }
         let deadline = Instant::now() + timeout;
         profile.validate()?;
@@ -229,19 +253,35 @@ impl SshRunner {
             match self.check_password_capability(cancel, deadline)? {
                 VersionGate::Supported => {}
                 VersionGate::Cancelled => {
-                    return Ok(CommandResult::cancelled(&profile.id));
+                    return Ok(CommandResult::cancelled(
+                        &profile.id,
+                        String::new(),
+                        String::new(),
+                    ));
                 }
                 VersionGate::TimedOut => {
-                    return Ok(CommandResult::timed_out(&profile.id));
+                    return Ok(CommandResult::timed_out(
+                        &profile.id,
+                        String::new(),
+                        String::new(),
+                    ));
                 }
             }
         }
         if Instant::now() >= deadline {
-            return Ok(CommandResult::timed_out(&profile.id));
+            return Ok(CommandResult::timed_out(
+                &profile.id,
+                String::new(),
+                String::new(),
+            ));
         }
         prepare_line_directory(&self.line_dir)?;
         if Instant::now() >= deadline {
-            return Ok(CommandResult::timed_out(&profile.id));
+            return Ok(CommandResult::timed_out(
+                &profile.id,
+                String::new(),
+                String::new(),
+            ));
         }
 
         let mut command = Command::new(&self.ssh_program);
@@ -253,7 +293,7 @@ impl SshRunner {
         platform::current().reset_child_signals(&mut command);
 
         let mut child = spawn_openssh(&mut command)?;
-        let _process_group = ProbeProcessGroup::new(child.id());
+        let process_group = IsolatedProcessGroup::new(child.id());
         let stdout = spawn_tail_stream(
             child
                 .stdout
@@ -270,25 +310,53 @@ impl SshRunner {
         );
         let remaining = deadline.saturating_duration_since(Instant::now());
         let outcome = wait_for_child_until(&mut child, cancel, Some(remaining))?;
-        if outcome.cancelled {
-            return Ok(CommandResult::cancelled(&profile.id));
-        }
-        if outcome.timed_out {
-            return Ok(CommandResult::timed_out(&profile.id));
+        if outcome.cancelled || outcome.timed_out {
+            process_group.terminate();
+            let stdout = drain_after_stop(&stdout);
+            let stderr = drain_after_stop(&stderr);
+            return Ok(if outcome.cancelled {
+                CommandResult::cancelled(&profile.id, stdout, stderr)
+            } else {
+                CommandResult::timed_out(&profile.id, stdout, stderr)
+            });
         }
 
         let stdout = match wait_for_stream(&stdout, cancel, deadline) {
             StreamOutcome::Ready(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             StreamOutcome::Ready(Err(error)) => return Err(SshError::ReadCommandOutput(error)),
-            StreamOutcome::Cancelled => return Ok(CommandResult::cancelled(&profile.id)),
-            StreamOutcome::TimedOut => return Ok(CommandResult::timed_out(&profile.id)),
+            StreamOutcome::Cancelled => {
+                return Ok(CommandResult::cancelled(
+                    &profile.id,
+                    output_text(&stdout.snapshot()),
+                    output_text(&stderr.snapshot()),
+                ));
+            }
+            StreamOutcome::TimedOut => {
+                return Ok(CommandResult::timed_out(
+                    &profile.id,
+                    output_text(&stdout.snapshot()),
+                    output_text(&stderr.snapshot()),
+                ));
+            }
             StreamOutcome::Panicked => return Err(SshError::CommandOutputReaderPanicked),
         };
         let stderr = match wait_for_stream(&stderr, cancel, deadline) {
             StreamOutcome::Ready(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             StreamOutcome::Ready(Err(error)) => return Err(SshError::ReadCommandOutput(error)),
-            StreamOutcome::Cancelled => return Ok(CommandResult::cancelled(&profile.id)),
-            StreamOutcome::TimedOut => return Ok(CommandResult::timed_out(&profile.id)),
+            StreamOutcome::Cancelled => {
+                return Ok(CommandResult::cancelled(
+                    &profile.id,
+                    stdout,
+                    output_text(&stderr.snapshot()),
+                ));
+            }
+            StreamOutcome::TimedOut => {
+                return Ok(CommandResult::timed_out(
+                    &profile.id,
+                    stdout,
+                    output_text(&stderr.snapshot()),
+                ));
+            }
             StreamOutcome::Panicked => return Err(SshError::CommandOutputReaderPanicked),
         };
         let (exit_code, signal) = exit_status_parts(outcome.status);
@@ -306,8 +374,7 @@ impl SshRunner {
 }
 
 fn validate_remote_command(command: &str) -> Result<&str, SshError> {
-    let command = command.trim();
-    if command.is_empty() {
+    if command.trim().is_empty() {
         return Err(SshError::InvalidCommand("command cannot be empty".into()));
     }
     if command.chars().any(char::is_control) {
@@ -316,6 +383,18 @@ fn validate_remote_command(command: &str) -> Result<&str, SshError> {
         ));
     }
     Ok(command)
+}
+
+fn output_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn drain_after_stop(stream: &TailStream) -> String {
+    let deadline = Instant::now() + Duration::from_millis(100);
+    match wait_for_stream(stream, None, deadline) {
+        StreamOutcome::Ready(Ok(bytes)) => output_text(&bytes),
+        _ => output_text(&stream.snapshot()),
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -442,7 +521,7 @@ mod unix_tests {
         let runner = SshRunner::for_test(dir.path().join("line"), fake, "ssh-keygen", "/bin/false");
         let target = key_profile("target");
 
-        for command in ["", "   ", "echo ok\nnext", "echo\0hidden"] {
+        for command in ["", "   ", "echo ok\nnext", "echo ok\n", "echo\0hidden"] {
             let error = runner
                 .run_command(&target, command)
                 .expect_err("invalid command");
@@ -476,6 +555,8 @@ mod unix_tests {
             &dir,
             &record,
             r#"
+            printf 'started\n'
+            printf 'started-err\n' >&2
             printf '%s\n' "$$" > "$RECORD"
             sleep 30 &
             printf '%s\n' "$!" >> "$RECORD"
@@ -489,10 +570,12 @@ mod unix_tests {
             .run_command_with_timeout(
                 &key_profile("target"),
                 "sleep 30",
-                Duration::from_millis(150),
+                Duration::from_millis(300),
             )
             .expect("timeout invocation");
         assert!(timed_out.timed_out);
+        assert_eq!(timed_out.stdout, "started\n");
+        assert_eq!(timed_out.stderr, "started-err\n");
         assert!(started.elapsed() < Duration::from_secs(2));
         wait_for_pids(&record, 2);
         assert_processes_exit(&read_pids(&record));
@@ -510,14 +593,79 @@ mod unix_tests {
         });
         wait_for_pids(&record, 2);
         cancel.store(true, Ordering::Relaxed);
-        assert!(
-            worker
-                .join()
-                .expect("command worker")
-                .expect("cancelled invocation")
-                .cancelled
-        );
+        let cancelled = worker
+            .join()
+            .expect("command worker")
+            .expect("cancelled invocation");
+        assert!(cancelled.cancelled);
+        assert_eq!(cancelled.stdout, "started\n");
+        assert_eq!(cancelled.stderr, "started-err\n");
         assert_processes_exit(&read_pids(&record));
+    }
+
+    #[test]
+    fn mixed_batch_keeps_failure_and_timeout_isolated_and_preserves_partial_output() {
+        let dir = TempDir::new().expect("temp dir");
+        let script = fake_program(
+            &dir,
+            "mixed-ssh",
+            r#"
+            case "$*" in
+                *slow.example.com*)
+                    printf 'partial-out\n'
+                    printf 'partial-err\n' >&2
+                    sleep 30
+                    ;;
+                *fail.example.com*)
+                    printf 'failed-out\n'
+                    printf 'failed-err\n' >&2
+                    exit 7
+                    ;;
+                *)
+                    printf 'ok-out\n'
+                    exit 0
+                    ;;
+            esac
+            "#,
+        );
+        let runner =
+            SshRunner::for_test(dir.path().join("line"), script, "ssh-keygen", "/bin/false");
+        let mut slow = key_profile("slow");
+        slow.host = "slow.example.com".into();
+        let mut failing = key_profile("failing");
+        failing.host = "fail.example.com".into();
+        let mut healthy = key_profile("healthy");
+        healthy.host = "ok.example.com".into();
+
+        let mut batch = runner.start_command_batch_inner(
+            vec![slow, failing, healthy],
+            "run",
+            Duration::from_millis(300),
+        );
+        let mut results = std::collections::HashMap::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !batch.is_finished() && Instant::now() < deadline {
+            while let Some(result) = batch.try_recv() {
+                results.insert(result.profile_id.clone(), result);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(batch.is_finished(), "mixed batch did not finish");
+        assert_eq!(results.len(), 3);
+
+        let slow = &results["slow"];
+        assert!(slow.timed_out, "{slow:?}");
+        assert_eq!(slow.stdout, "partial-out\n");
+        assert_eq!(slow.stderr, "partial-err\n");
+
+        let failing = &results["failing"];
+        assert_eq!(failing.exit_code, Some(7), "{failing:?}");
+        assert_eq!(failing.stdout, "failed-out\n");
+        assert_eq!(failing.stderr, "failed-err\n");
+
+        let healthy = &results["healthy"];
+        assert!(healthy.success(), "{healthy:?}");
+        assert_eq!(healthy.stdout, "ok-out\n");
     }
 
     #[test]

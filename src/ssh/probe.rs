@@ -3,7 +3,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
+        mpsc::{RecvTimeoutError, TryRecvError},
     },
     time::{Duration, Instant},
 };
@@ -12,7 +12,7 @@ use crate::platform;
 
 use super::{
     SshError, SshRunner,
-    process::{spawn_tail_stream, wait_for_child_until},
+    process::{TailStream, spawn_tail_stream, wait_for_child_until},
     runner::{spawn_openssh, validate_openssh_version},
 };
 
@@ -33,26 +33,30 @@ pub(super) enum VersionGate {
 
 /// Ensures a probe's whole process group is gone before the worker returns,
 /// even when the OpenSSH root exits before one of its descendants.
-pub(super) struct ProbeProcessGroup {
+pub(super) struct IsolatedProcessGroup {
     root_pid: u32,
 }
 
-impl ProbeProcessGroup {
+impl IsolatedProcessGroup {
     pub(super) fn new(root_pid: u32) -> Self {
         Self { root_pid }
     }
+
+    pub(super) fn terminate(&self) {
+        platform::current().terminate_probe_process_group(self.root_pid);
+    }
 }
 
-impl Drop for ProbeProcessGroup {
+impl Drop for IsolatedProcessGroup {
     fn drop(&mut self) {
-        platform::current().terminate_probe_process_group(self.root_pid);
+        self.terminate();
     }
 }
 
 /// Wait for a bounded helper reader while observing cancellation and a
 /// wall-clock deadline.
 pub(super) fn wait_for_stream(
-    receiver: &Receiver<io::Result<Vec<u8>>>,
+    stream: &TailStream,
     cancel: Option<&AtomicBool>,
     deadline: Instant,
 ) -> StreamOutcome {
@@ -60,7 +64,7 @@ pub(super) fn wait_for_stream(
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             return StreamOutcome::Cancelled;
         }
-        match receiver.try_recv() {
+        match stream.receiver.try_recv() {
             Ok(result) => return StreamOutcome::Ready(result),
             Err(TryRecvError::Disconnected) => return StreamOutcome::Panicked,
             Err(TryRecvError::Empty) => {}
@@ -69,7 +73,10 @@ pub(super) fn wait_for_stream(
         if remaining.is_zero() {
             return StreamOutcome::TimedOut;
         }
-        match receiver.recv_timeout(remaining.min(Duration::from_millis(25))) {
+        match stream
+            .receiver
+            .recv_timeout(remaining.min(Duration::from_millis(25)))
+        {
             Ok(result) => return StreamOutcome::Ready(result),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return StreamOutcome::Panicked,
@@ -94,7 +101,7 @@ impl SshRunner {
         platform::current().reset_child_signals(&mut probe);
 
         let mut child = spawn_openssh(&mut probe)?;
-        let _process_group = ProbeProcessGroup::new(child.id());
+        let _process_group = IsolatedProcessGroup::new(child.id());
         let stdout = spawn_tail_stream(
             child
                 .stdout
