@@ -38,10 +38,13 @@ pub use runner::SshRunner;
 /// OpenSSH is given ten seconds for DNS/TCP connection establishment.
 pub const CONNECT_TIMEOUT_SECONDS: u16 = 10;
 
+/// Maximum output tail retained for one process stream.
+pub const OUTPUT_TAIL_LIMIT: usize = 16 * 1024;
+
 /// Maximum amount of stderr retained after a session exits. Stderr is still
 /// forwarded live to the user's terminal; this bound only limits the text the
 /// TUI may show in its post-session error panel.
-pub const STDERR_TAIL_LIMIT: usize = 16 * 1024;
+pub const STDERR_TAIL_LIMIT: usize = OUTPUT_TAIL_LIMIT;
 
 /// Errors raised while preparing or running OpenSSH.
 #[derive(Debug, Error)]

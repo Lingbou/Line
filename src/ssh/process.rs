@@ -15,7 +15,7 @@ use crate::config::Profile;
 use crate::platform;
 use crate::private_fs;
 
-use super::{STDERR_TAIL_LIMIT, SessionResult, SshError};
+use super::{OUTPUT_TAIL_LIMIT, SessionResult, SshError};
 
 pub(super) fn prepare_line_directory(line_dir: &Path) -> Result<(), SshError> {
     private_fs::create_private_dir(line_dir).map_err(|source| SshError::CreateLineDirectory {
@@ -124,7 +124,7 @@ fn read_tail_with_snapshot(
     forward_live: bool,
     snapshot: Option<&Mutex<Vec<u8>>>,
 ) -> io::Result<Vec<u8>> {
-    let mut tail = Vec::with_capacity(STDERR_TAIL_LIMIT);
+    let mut tail = Vec::with_capacity(OUTPUT_TAIL_LIMIT);
     let mut buffer = [0_u8; 8192];
 
     loop {
@@ -143,14 +143,14 @@ fn read_tail_with_snapshot(
             let _ = output.flush();
         }
 
-        if bytes_read >= STDERR_TAIL_LIMIT {
+        if bytes_read >= OUTPUT_TAIL_LIMIT {
             tail.clear();
-            tail.extend_from_slice(&buffer[bytes_read - STDERR_TAIL_LIMIT..bytes_read]);
+            tail.extend_from_slice(&buffer[bytes_read - OUTPUT_TAIL_LIMIT..bytes_read]);
         } else {
             let overflow = tail
                 .len()
                 .saturating_add(bytes_read)
-                .saturating_sub(STDERR_TAIL_LIMIT);
+                .saturating_sub(OUTPUT_TAIL_LIMIT);
             if overflow > 0 {
                 tail.drain(..overflow);
             }
@@ -265,6 +265,6 @@ pub(super) fn exit_status_parts(status: ExitStatus) -> (Option<i32>, Option<i32>
 }
 
 pub(super) fn bounded_lossy(bytes: &[u8]) -> String {
-    let start = bytes.len().saturating_sub(STDERR_TAIL_LIMIT);
+    let start = bytes.len().saturating_sub(OUTPUT_TAIL_LIMIT);
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }

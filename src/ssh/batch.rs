@@ -40,9 +40,9 @@ pub struct CommandResult {
     pub signal: Option<i32>,
     pub timed_out: bool,
     pub cancelled: bool,
-    /// The last [`super::STDERR_TAIL_LIMIT`] bytes of stdout, decoded lossily.
+    /// The last [`super::OUTPUT_TAIL_LIMIT`] bytes of stdout, decoded lossily.
     pub stdout: String,
-    /// The last [`super::STDERR_TAIL_LIMIT`] bytes of stderr, decoded lossily.
+    /// The last [`super::OUTPUT_TAIL_LIMIT`] bytes of stderr, decoded lossily.
     pub stderr: String,
 }
 
@@ -416,7 +416,7 @@ mod unix_tests {
     use crate::config::{AuthMethod, PortForward, Profile};
 
     use super::super::{
-        BATCH_COMMAND_MAX_CONCURRENCY, STDERR_TAIL_LIMIT, SshError, SshRunner,
+        BATCH_COMMAND_MAX_CONCURRENCY, OUTPUT_TAIL_LIMIT, SshError, SshRunner,
         test_support::{fake_program, fake_ssh, profile},
     };
 
@@ -544,7 +544,7 @@ mod unix_tests {
             .run_command(&key_profile("target"), "yes x | head -c 20000")
             .expect("command invocation");
         assert!(result.success());
-        assert_eq!(result.stdout.len(), STDERR_TAIL_LIMIT);
+        assert_eq!(result.stdout.len(), OUTPUT_TAIL_LIMIT);
     }
 
     #[test]
