@@ -4,7 +4,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::config::{AuthMethod, JumpHop, Profile, ProfileHop};
+use crate::config::{AuthMethod, JumpHop, PortForward, Profile, ProfileHop};
 
 use super::*;
 
@@ -16,6 +16,8 @@ fn profile(id: &str, name: &str) -> Profile {
         port: 22,
         username: "root".into(),
         jump_chain: Vec::new(),
+        forwards: Vec::new(),
+        forward_only: false,
         auth: AuthMethod::Password {
             password: "secret".into(),
         },
@@ -771,6 +773,171 @@ fn multi_hop_paste_rejects_an_empty_hop() {
         app.form().unwrap().validation_error.as_deref(),
         Some("Jump chain contains an empty hop")
     );
+}
+
+#[test]
+fn host_command_with_forwards_extracts_ordered_rules() {
+    let mut app = App::new(Vec::new());
+    let form = app.form_mut().unwrap();
+    form.host =
+        "ssh -L 8080:localhost:80 -R 127.0.0.1:9000:localhost:3000 -D 1080 -N root@10.77.0.2"
+            .into();
+    form.auth = AuthDraft::Password {
+        password: "secret".into(),
+    };
+
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(matches!(
+        action,
+        AppAction::Save(ProfileDraft {
+            host,
+            username,
+            forwards,
+            forward_only,
+            ..
+        }) if host == "10.77.0.2"
+            && username == "root"
+            && forward_only
+            && forwards
+                == vec![
+                    PortForward::local(None, 8080, "localhost", 80),
+                    PortForward::remote(Some("127.0.0.1".into()), 9000, "localhost", 3000),
+                    PortForward::dynamic(None, 1080),
+                ]
+    ));
+}
+
+#[test]
+fn host_command_with_attached_forward_flags_and_ipv6() {
+    let mut app = App::new(Vec::new());
+    let form = app.form_mut().unwrap();
+    form.host = "ssh -L[::1]:8080:[::1]:80 -D127.0.0.1:1080 root@10.77.0.2".into();
+    form.auth = AuthDraft::Password {
+        password: "secret".into(),
+    };
+
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(matches!(
+        action,
+        AppAction::Save(ProfileDraft {
+            forwards,
+            forward_only,
+            ..
+        }) if !forward_only
+            && forwards
+                == vec![
+                    PortForward::local(Some("::1".into()), 8080, "::1", 80),
+                    PortForward::dynamic(Some("127.0.0.1".into()), 1080),
+                ]
+    ));
+}
+
+#[test]
+fn malformed_forward_is_rejected_in_the_form() {
+    let mut app = App::new(Vec::new());
+    let form = app.form_mut().unwrap();
+    form.host = "ssh -L 8080:localhost root@10.77.0.2".into();
+    form.auth = AuthDraft::Password {
+        password: "secret".into(),
+    };
+
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert_eq!(action, AppAction::None);
+    assert_eq!(
+        app.form().unwrap().validation_error.as_deref(),
+        Some("-L must use [bind_address:]port:host:hostport")
+    );
+}
+
+#[test]
+fn forward_only_without_rules_is_rejected_in_the_form() {
+    let mut app = App::new(Vec::new());
+    let form = app.form_mut().unwrap();
+    form.host = "ssh -N root@10.77.0.2".into();
+    form.auth = AuthDraft::Password {
+        password: "secret".into(),
+    };
+
+    let action = app.handle_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert_eq!(action, AppAction::None);
+    assert_eq!(
+        app.form().unwrap().validation_error.as_deref(),
+        Some("Forward-only mode needs at least one -L, -R, or -D rule")
+    );
+}
+
+#[test]
+fn forward_selector_cycles_and_editing_preserves_rules() {
+    let mut existing = profile("1", "Target");
+    existing.forwards = vec![PortForward::local(
+        Some("127.0.0.1".into()),
+        8080,
+        "localhost",
+        80,
+    )];
+    let mut app = App::new(vec![existing]);
+    app.begin_edit();
+    assert_eq!(app.form().unwrap().forward_mode, ForwardMode::Shell);
+    assert_eq!(
+        app.form()
+            .unwrap()
+            .draft(app.profiles())
+            .unwrap()
+            .forwards
+            .len(),
+        1
+    );
+
+    app.form_mut().unwrap().set_field(FormField::Forwards);
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.form().unwrap().forward_mode, ForwardMode::ForwardOnly);
+    let forward_only = app.form().unwrap().draft(app.profiles()).unwrap();
+    assert!(forward_only.forward_only);
+    assert_eq!(forward_only.forwards.len(), 1);
+
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.form().unwrap().forward_mode, ForwardMode::None);
+    let cleared = app.form().unwrap().draft(app.profiles()).unwrap();
+    assert!(cleared.forwards.is_empty());
+    assert!(!cleared.forward_only);
+
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE));
+    assert_eq!(app.form().unwrap().forward_mode, ForwardMode::Shell);
+    let restored = app.form().unwrap().draft(app.profiles()).unwrap();
+    assert_eq!(restored.forwards.len(), 1);
+    assert!(!restored.forward_only);
+}
+
+#[test]
+fn forward_selector_does_nothing_until_rules_exist() {
+    let mut app = App::new(Vec::new());
+    app.begin_add();
+    app.form_mut().unwrap().set_field(FormField::Forwards);
+
+    app.handle_key(key(KeyCode::Right, KeyModifiers::NONE));
+
+    assert_eq!(app.form().unwrap().forward_mode, ForwardMode::None);
+}
+
+#[test]
+fn paste_with_forwards_replaces_the_saved_rules() {
+    let mut existing = profile("1", "Target");
+    existing.forwards = vec![PortForward::local(None, 8080, "localhost", 80)];
+    let mut app = App::new(vec![existing]);
+    app.begin_edit();
+    app.form_mut().unwrap().host = "ssh -L 7777:localhost:70 -N root@example.com".into();
+
+    let draft = app.form().unwrap().draft(app.profiles()).unwrap();
+
+    assert_eq!(
+        draft.forwards,
+        vec![PortForward::local(None, 7777, "localhost", 70)]
+    );
+    assert!(draft.forward_only);
 }
 
 #[test]

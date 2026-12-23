@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::config::JumpHop;
+use crate::config::{JumpHop, PortForward};
 
 /// The default SSH port used when a form is opened.
 pub const DEFAULT_PORT: u16 = 22;
@@ -85,6 +85,8 @@ pub struct ProfileDraft {
     pub port: u16,
     pub username: String,
     pub jump_chain: Vec<JumpHop>,
+    pub forwards: Vec<PortForward>,
+    pub forward_only: bool,
     pub auth: AuthDraft,
 }
 
@@ -135,12 +137,30 @@ pub enum FormField {
     Port,
     Username,
     Jump,
+    Forwards,
     Authentication,
     Password,
     ShowPassword,
     KeySource,
     KeyValue,
     PublicKey,
+}
+
+/// Whether a form's saved port-forward rules are applied, and if so whether
+/// the session still opens a shell (`-N` is not passed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForwardMode {
+    None,
+    Shell,
+    ForwardOnly,
+}
+
+impl ForwardMode {
+    pub(super) fn next(self, delta: i32) -> Self {
+        let modes = [Self::None, Self::Shell, Self::ForwardOnly];
+        let current = modes.iter().position(|mode| *mode == self).unwrap_or(0) as i32;
+        modes[(current + delta).rem_euclid(modes.len() as i32) as usize]
+    }
 }
 
 /// What the form's jump field selects.

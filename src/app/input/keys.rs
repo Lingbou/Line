@@ -38,6 +38,14 @@ impl App {
         }
     }
 
+    pub(super) fn cycle_forward_mode(&mut self, delta: i32) {
+        if let Some(form) = self.form.as_mut()
+            && !form.forwards.is_empty()
+        {
+            form.forward_mode = form.forward_mode.next(delta);
+        }
+    }
+
     pub(crate) fn ensure_existing_key_selected(&mut self) {
         let first = self.available_keys.first().cloned();
         let Some(form) = self.form.as_mut() else {

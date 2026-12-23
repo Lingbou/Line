@@ -155,6 +155,211 @@ pub struct ProfileHop {
     pub profile_id: String,
 }
 
+/// One TCP port-forwarding rule attached to a saved connection.
+///
+/// `Local` and `Remote` mirror OpenSSH `-L` and `-R`; `Dynamic` mirrors `-D`
+/// (a SOCKS5 proxy). `bind` is the optional explicit listen address; when it
+/// is absent OpenSSH's usual loopback default applies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PortForward {
+    Local {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bind: Option<String>,
+        port: u16,
+        target_host: String,
+        target_port: u16,
+    },
+    Remote {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bind: Option<String>,
+        port: u16,
+        target_host: String,
+        target_port: u16,
+    },
+    Dynamic {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bind: Option<String>,
+        port: u16,
+    },
+}
+
+impl PortForward {
+    #[must_use]
+    pub fn local(
+        bind: Option<String>,
+        port: u16,
+        target_host: impl Into<String>,
+        target_port: u16,
+    ) -> Self {
+        Self::Local {
+            bind,
+            port,
+            target_host: target_host.into(),
+            target_port,
+        }
+    }
+
+    #[must_use]
+    pub fn remote(
+        bind: Option<String>,
+        port: u16,
+        target_host: impl Into<String>,
+        target_port: u16,
+    ) -> Self {
+        Self::Remote {
+            bind,
+            port,
+            target_host: target_host.into(),
+            target_port,
+        }
+    }
+
+    #[must_use]
+    pub fn dynamic(bind: Option<String>, port: u16) -> Self {
+        Self::Dynamic { bind, port }
+    }
+
+    #[must_use]
+    pub fn flag(&self) -> &'static str {
+        match self {
+            Self::Local { .. } => "-L",
+            Self::Remote { .. } => "-R",
+            Self::Dynamic { .. } => "-D",
+        }
+    }
+
+    #[must_use]
+    pub fn listen_port(&self) -> u16 {
+        match self {
+            Self::Local { port, .. } | Self::Remote { port, .. } | Self::Dynamic { port, .. } => {
+                *port
+            }
+        }
+    }
+
+    /// Format the argument that follows `-L`, `-R`, or `-D` for OpenSSH.
+    #[must_use]
+    pub fn openssh_spec(&self) -> String {
+        match self {
+            Self::Local {
+                bind,
+                port,
+                target_host,
+                target_port,
+            }
+            | Self::Remote {
+                bind,
+                port,
+                target_host,
+                target_port,
+            } => {
+                let target = format_forward_target(target_host, *target_port);
+                match bind {
+                    Some(bind) => format!("{}:{port}:{target}", format_forward_host(bind)),
+                    None => format!("{port}:{target}"),
+                }
+            }
+            Self::Dynamic { bind, port } => match bind {
+                Some(bind) => format!("{}:{port}", format_forward_host(bind)),
+                None => port.to_string(),
+            },
+        }
+    }
+
+    /// Human-readable form used in details and failure messages.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        format!("{} {}", self.flag(), self.openssh_spec())
+    }
+
+    pub fn validate(&self) -> std::result::Result<(), ValidationError> {
+        match self {
+            Self::Local {
+                bind,
+                port,
+                target_host,
+                target_port,
+            }
+            | Self::Remote {
+                bind,
+                port,
+                target_host,
+                target_port,
+            } => {
+                validate_forward_bind(bind.as_deref())?;
+                validate_forward_port(*port, "forward listen port")?;
+                validate_forward_host(target_host, "forward target host")?;
+                validate_forward_port(*target_port, "forward target port")?;
+            }
+            Self::Dynamic { bind, port } => {
+                validate_forward_bind(bind.as_deref())?;
+                validate_forward_port(*port, "dynamic forward port")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn format_forward_host(host: &str) -> String {
+    let trimmed = host.trim();
+    if trimmed.contains(':') && !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        format!("[{trimmed}]")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn format_forward_target(host: &str, port: u16) -> String {
+    format!("{}:{port}", format_forward_host(host))
+}
+
+fn validate_forward_bind(bind: Option<&str>) -> std::result::Result<(), ValidationError> {
+    let Some(bind) = bind else {
+        return Ok(());
+    };
+    if bind.trim().is_empty() {
+        return Err(ValidationError::InvalidPortForward(
+            "forward bind address cannot be empty".into(),
+        ));
+    }
+    if bind
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(ValidationError::InvalidPortForward(
+            "forward bind address cannot contain whitespace or control characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_forward_host(host: &str, role: &str) -> std::result::Result<(), ValidationError> {
+    if host.trim().is_empty() {
+        return Err(ValidationError::InvalidPortForward(format!(
+            "{role} cannot be empty"
+        )));
+    }
+    if host
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(ValidationError::InvalidPortForward(format!(
+            "{role} cannot contain whitespace or control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_forward_port(port: u16, role: &str) -> std::result::Result<(), ValidationError> {
+    if port == 0 {
+        return Err(ValidationError::InvalidPortForward(format!(
+            "{role} must be between 1 and 65535"
+        )));
+    }
+    Ok(())
+}
+
 /// A saved SSH connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,7 +373,17 @@ pub struct Profile {
     pub username: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jump_chain: Vec<JumpHop>,
+    /// Ordered port-forwarding rules applied whenever this profile connects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<PortForward>,
+    /// Run OpenSSH with `-N` (no remote shell), keeping only the forwards.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub forward_only: bool,
     pub auth: AuthMethod,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Profile {
@@ -188,6 +403,8 @@ impl Profile {
             port,
             username: username.into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth,
         }
     }
@@ -227,6 +444,14 @@ impl Profile {
         }
         for hop in &self.jump_chain {
             hop.validate()?;
+        }
+        for forward in &self.forwards {
+            forward.validate()?;
+        }
+        if self.forward_only && self.forwards.is_empty() {
+            return Err(ValidationError::InvalidPortForward(
+                "forward-only mode requires at least one port forward".into(),
+            ));
         }
         if let AuthMethod::Password { password } = &self.auth
             && password.contains(['\0', '\r', '\n'])
@@ -441,6 +666,8 @@ pub enum ValidationError {
     InvalidUsername,
     #[error("port must be between 1 and 65535")]
     InvalidPort,
+    #[error("invalid port forward: {0}")]
+    InvalidPortForward(String),
     #[error("password cannot contain NUL or line breaks")]
     InvalidPassword,
     #[error("duplicate profile id: {0}")]
@@ -577,5 +804,82 @@ mod jump_hop_tests {
                 .is_err()
         );
         assert!(JumpHop::endpoint(None, "host", 0).validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod port_forward_tests {
+    use super::*;
+
+    #[test]
+    fn formats_openssh_specs_for_each_kind() {
+        assert_eq!(
+            PortForward::local(None, 8080, "localhost", 80).openssh_spec(),
+            "8080:localhost:80"
+        );
+        assert_eq!(
+            PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80).openssh_spec(),
+            "127.0.0.1:8080:localhost:80"
+        );
+        assert_eq!(
+            PortForward::remote(Some("0.0.0.0".into()), 9000, "10.0.0.2", 3000).summary(),
+            "-R 0.0.0.0:9000:10.0.0.2:3000"
+        );
+        assert_eq!(
+            PortForward::dynamic(Some("127.0.0.1".into()), 1080).openssh_spec(),
+            "127.0.0.1:1080"
+        );
+        assert_eq!(PortForward::dynamic(None, 1080).summary(), "-D 1080");
+    }
+
+    #[test]
+    fn brackets_ipv6_addresses_in_specs() {
+        assert_eq!(
+            PortForward::local(Some("::1".into()), 8080, "::1", 80).openssh_spec(),
+            "[::1]:8080:[::1]:80"
+        );
+        assert_eq!(
+            PortForward::dynamic(Some("::1".into()), 1080).openssh_spec(),
+            "[::1]:1080"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_ports_and_hosts() {
+        assert!(matches!(
+            PortForward::local(None, 0, "localhost", 80).validate(),
+            Err(ValidationError::InvalidPortForward(message)) if message.contains("listen port")
+        ));
+        assert!(matches!(
+            PortForward::local(None, 8080, "localhost", 0).validate(),
+            Err(ValidationError::InvalidPortForward(message)) if message.contains("target port")
+        ));
+        assert!(PortForward::local(None, 8080, "", 80).validate().is_err());
+        assert!(
+            PortForward::local(None, 8080, "bad host", 80)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            PortForward::local(Some("  ".into()), 8080, "localhost", 80)
+                .validate()
+                .is_err()
+        );
+        assert!(PortForward::dynamic(None, 0).validate().is_err());
+    }
+
+    #[test]
+    fn round_trips_as_tagged_json() {
+        let rules = vec![
+            PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+            PortForward::remote(None, 9000, "10.0.0.2", 3000),
+            PortForward::dynamic(Some("127.0.0.1".into()), 1080),
+        ];
+        let json = serde_json::to_string(&rules).expect("serialize forwards");
+        assert!(json.contains(r#""type":"local""#));
+        assert!(json.contains(r#""type":"remote""#));
+        assert!(json.contains(r#""type":"dynamic""#));
+        let parsed: Vec<PortForward> = serde_json::from_str(&json).expect("parse forwards");
+        assert_eq!(parsed, rules);
     }
 }

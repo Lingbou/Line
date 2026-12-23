@@ -5,7 +5,7 @@ mod unix {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
-    use line::config::{AuthMethod, ConfigStore, JumpHop, Profile, Profiles};
+    use line::config::{AuthMethod, ConfigStore, JumpHop, PortForward, Profile, Profiles};
     use tempfile::tempdir;
 
     #[test]
@@ -87,6 +87,8 @@ mod unix {
                 port: 2222,
                 username: "root".into(),
                 jump_chain: Vec::new(),
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Password {
                     password: "correct horse".into(),
                 },
@@ -126,6 +128,8 @@ mod unix {
                     "124.222.134.112",
                     22,
                 )],
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Password {
                     password: "pw".into(),
                 },
@@ -174,6 +178,78 @@ mod unix {
 
         let loaded = store.load().unwrap();
         assert!(loaded.profiles[0].jump_chain.is_empty());
+        assert!(loaded.profiles[0].forwards.is_empty());
+        assert!(!loaded.profiles[0].forward_only);
+        let serialized = serde_json::to_string(&loaded).unwrap();
+        assert!(!serialized.contains("forwards"));
+        assert!(!serialized.contains("forward_only"));
+    }
+
+    #[test]
+    fn port_forwards_round_trip_through_json() {
+        let temp = tempdir().unwrap();
+        let root = temp.path().join(".line");
+        let store = ConfigStore::at(&root);
+        let profiles = Profiles {
+            profiles: vec![Profile {
+                id: "prod".into(),
+                name: "Production".into(),
+                host: "10.0.0.2".into(),
+                port: 22,
+                username: "root".into(),
+                jump_chain: Vec::new(),
+                forwards: vec![
+                    PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+                    PortForward::remote(None, 9000, "10.0.0.2", 3000),
+                    PortForward::dynamic(Some("127.0.0.1".into()), 1080),
+                ],
+                forward_only: true,
+                auth: AuthMethod::Password {
+                    password: "pw".into(),
+                },
+            }],
+            ..Profiles::default()
+        };
+
+        store.save(&profiles).unwrap();
+        let loaded = store.load().unwrap();
+
+        assert_eq!(loaded, profiles);
+        assert_eq!(loaded.profiles[0].forwards.len(), 3);
+        assert!(loaded.profiles[0].forward_only);
+        let json = fs::read_to_string(root.join("profiles.json")).unwrap();
+        assert!(json.contains("\"forwards\""));
+        assert!(json.contains("\"forward_only\": true"));
+    }
+
+    #[test]
+    fn forward_only_without_rules_is_rejected() {
+        let temp = tempdir().unwrap();
+        let store = ConfigStore::at(temp.path().join(".line"));
+        let profiles = Profiles {
+            profiles: vec![Profile {
+                id: "prod".into(),
+                name: "Production".into(),
+                host: "10.0.0.2".into(),
+                port: 22,
+                username: "root".into(),
+                jump_chain: Vec::new(),
+                forwards: Vec::new(),
+                forward_only: true,
+                auth: AuthMethod::Password {
+                    password: "pw".into(),
+                },
+            }],
+            ..Profiles::default()
+        };
+
+        let error = store.save(&profiles).unwrap_err();
+        assert!(matches!(
+            error,
+            line::config::ConfigError::Validation(
+                line::config::ValidationError::InvalidPortForward(_)
+            )
+        ));
     }
 
     #[test]
@@ -188,6 +264,8 @@ mod unix {
                 username: "alice".into(),
                 port: 22,
                 jump_chain: Vec::new(),
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Password {
                     password: "pw1".into(),
                 },
@@ -323,6 +401,8 @@ mod unix {
             username: "root".into(),
             port: 22,
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthMethod::Password {
                 password: "pw".into(),
             },

@@ -78,6 +78,73 @@ mod unix {
     }
 
     #[test]
+    fn direct_connect_names_a_failed_forward_rule() {
+        let root = TempDir::new().expect("temp dir");
+        fs::write(
+            root.path().join("profiles.json"),
+            r#"{
+                "schema_version": 1,
+                "profiles": [
+                    {
+                        "id": "example",
+                        "name": "Example",
+                        "host": "example.com",
+                        "port": 22,
+                        "username": "root",
+                        "forwards": [
+                            {
+                                "type": "local",
+                                "bind": "127.0.0.1",
+                                "port": 8080,
+                                "target_host": "localhost",
+                                "target_port": 80
+                            }
+                        ],
+                        "forward_only": true,
+                        "auth": {
+                            "type": "key",
+                            "private_key": "keys/Example/key",
+                            "public_key": "keys/Example/key.pub"
+                        }
+                    }
+                ]
+            }"#,
+        )
+        .expect("write profiles");
+        let path = root.path().join("fake-bin/ssh");
+        fs::create_dir_all(path.parent().expect("fake bin")).expect("create fake bin");
+        fs::write(
+            &path,
+            "#!/bin/sh\nprintf 'bind [127.0.0.1]:8080: Address already in use\\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 8080\\n' >&2\nexit 255\n",
+        )
+        .expect("write fake ssh");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("chmod fake ssh");
+
+        let search_path = env::join_paths(
+            std::iter::once(root.path().join("fake-bin"))
+                .chain(env::split_paths(&env::var_os("PATH").unwrap_or_default())),
+        )
+        .expect("join PATH");
+        let output = Command::new(env!("CARGO_BIN_EXE_line"))
+            .env("LINE_CONFIG_DIR", root.path())
+            .env("PATH", search_path)
+            .arg("Example")
+            .output()
+            .expect("run line Example");
+
+        assert_eq!(output.status.code(), Some(255));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("line: port forward 1/1 -L 127.0.0.1:8080:localhost:80 failed"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("cannot listen to port: 8080"),
+            "stderr: {stderr}"
+        );
+    }
+
+    #[test]
     fn direct_connect_forwards_ssh_stderr_through_a_pipe() {
         let root = TempDir::new().expect("temp dir");
         write_profile(root.path());

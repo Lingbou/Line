@@ -157,11 +157,12 @@ line --help
 | `Ctrl+E` / `End` | 移动到行尾 |
 | `Ctrl+U` | 删除到行首 |
 | `Ctrl+K` | 删除到行尾 |
-| `Space` | 切换认证方式或切换显示密码 |
+| `Space` | 切换认证方式、显示密码，或切换当前选择器 |
 
 填写提示：
 - 用户名默认预填 `root`，端口默认 `22`，直接填入主机回车即可保存。
 - 支持在 Host 输入框直接粘贴 `ssh -p 2222 root@192.0.2.1` 或 `user@host:port`，程序会自动拆解填充。
+- 在 Host 中粘贴带端口转发的命令即可保存转发规则，例如 `ssh -L 8080:localhost:80 -R 9000:localhost:3000 -D 1080 root@example.com`。加上 `-N` 则只保留转发、不打开远端 shell；表单中的 Forwards 选择器可在 `none`、保留 shell 和仅转发三种状态间切换。
 
 ## 配置与存储结构
 
@@ -182,6 +183,12 @@ Line 将配置独立保存在 `~/.line/` 目录下（可通过环境变量 `LINE
 导入私钥时如果未指定公钥，Line 会自动调用 `ssh-keygen` 推导补全对应的 `.pub` 文件。
 
 当前密码连接会将密码以明文保存在 `profiles.json` 及其备份中，仅依赖 `~/.line/` 和文件权限保护。如果不能接受明文凭据存储，请使用密钥认证。
+
+### 端口转发
+
+转发规则按顺序保存在连接配置中，每次连接时作为 `-L`、`-R`、`-D` 参数传给 OpenSSH。没有规则且为普通 shell 模式时不会写入 JSON，旧配置仍可正常读取。
+
+存在转发规则时 Line 会附加 `-o ExitOnForwardFailure=yes`。本地监听冲突或远端拒绝绑定时会报告 `forward i/n -L ... failed` 并保留 OpenSSH 原始诊断；仅转发（`-N`）模式不会打开远端 shell，且必须至少有一条规则。
 
 ## OpenSSH 行为说明
 

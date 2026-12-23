@@ -140,7 +140,15 @@ pub(super) fn session_failure(
             hops.len(),
             hops[index].label
         ),
-        None => status,
+        None => match result.failing_port_forward(&profile.forwards) {
+            Some(index) => format!(
+                "{status} · forward {}/{} {} failed",
+                index + 1,
+                profile.forwards.len(),
+                profile.forwards[index].summary()
+            ),
+            None => status,
+        },
     };
     let diagnostics = result.stderr_tail.trim();
     if diagnostics.is_empty() {

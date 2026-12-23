@@ -67,7 +67,7 @@ pub(super) fn draw_detail(frame: &mut Frame<'_>, area: Rect, app: &App, show_end
     };
     frame.render_widget(Paragraph::new(text), Rect::new(area.x, y, area.width, 1));
 
-    // The roomy detail block leaves one row under the key line. Narrow and
+    // The roomy detail block leaves two rows under the key line. Narrow and
     // dense layouts collapse to a single row and keep the address instead.
     if area.height >= 3 {
         let (label, value) = ("Jump", jump_chain(app, profile));
@@ -84,6 +84,23 @@ pub(super) fn draw_detail(frame: &mut Frame<'_>, area: Rect, app: &App, show_end
         frame.render_widget(
             Paragraph::new(line),
             Rect::new(area.x, y + 1, area.width, 1),
+        );
+    }
+    if area.height >= 4 {
+        let (label, value) = ("Forwards", port_forwards(profile));
+        let line = Line::from(vec![
+            Span::styled(format!("{label}  "), Style::default().fg(MUTED)),
+            Span::styled(
+                truncate(
+                    &value,
+                    area.width.saturating_sub(label.len() as u16 + 2) as usize,
+                ),
+                Style::default().fg(TEXT),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line),
+            Rect::new(area.x, y + 2, area.width, 1),
         );
     }
 }
@@ -111,4 +128,22 @@ fn jump_chain(app: &App, profile: &Profile) -> String {
         })
         .collect::<Vec<_>>()
         .join(" → ")
+}
+
+/// Describe the configured port forwards in rule order.
+fn port_forwards(profile: &Profile) -> String {
+    if profile.forwards.is_empty() {
+        return "none".to_owned();
+    }
+    let rules = profile
+        .forwards
+        .iter()
+        .map(|forward| forward.summary())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if profile.forward_only {
+        format!("forward only · {rules}")
+    } else {
+        rules
+    }
 }

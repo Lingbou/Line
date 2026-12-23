@@ -22,6 +22,16 @@ _Avoid_: Proxy, gateway, relay
 An ordered list of jump hops. Hop order is part of the connection meaning.
 _Avoid_: Proxy list, jump list
 
+**Port Forward**:
+A local, remote, or dynamic TCP forwarding rule attached to a profile and
+handed to OpenSSH as `-L`, `-R`, or `-D`.
+_Avoid_: Tunnel, port map
+
+**Forward-Only Session**:
+A connection run with OpenSSH `-N`, keeping its port forwards and opening no
+remote shell.
+_Avoid_: Headless mode, background mode
+
 **Platform Target**:
 An operating system and CPU architecture supported by a release artifact.
 _Avoid_: Build, port

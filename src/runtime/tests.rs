@@ -8,7 +8,7 @@ fn common_path_prefix_handles_unicode() {
 }
 
 use line::{
-    config::{AuthMethod, ConfigStore, JumpHop, Profile, ProfileHop, Profiles},
+    config::{AuthMethod, ConfigStore, JumpHop, PortForward, Profile, ProfileHop, Profiles},
     ssh::SessionResult,
 };
 
@@ -33,6 +33,8 @@ fn failure_profile(jump_chain: Vec<JumpHop>) -> Profile {
         port: 22,
         username: "root".into(),
         jump_chain,
+        forwards: Vec::new(),
+        forward_only: false,
         auth: AuthMethod::Password {
             password: "pw".into(),
         },
@@ -80,6 +82,8 @@ fn failed_session_message_names_a_saved_connection_hop() {
         port: 22,
         username: "ops".into(),
         jump_chain: Vec::new(),
+        forwards: Vec::new(),
+        forward_only: false,
         auth: AuthMethod::Password {
             password: "pw".into(),
         },
@@ -97,6 +101,25 @@ fn failed_session_message_names_a_saved_connection_hop() {
     assert_eq!(
         session_failure(&store, &profile, &result),
         "ssh exited with code 255 · jump 1/1 Bastion (saved connection) unreachable\n\nssh: connect to host 10.77.0.9 port 22: Connection refused"
+    );
+}
+
+#[test]
+fn failed_session_message_names_the_failing_forward_rule() {
+    let mut profile = failure_profile(Vec::new());
+    profile.forwards = vec![
+        PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+        PortForward::dynamic(None, 1080),
+    ];
+    let result = SessionResult {
+        exit_code: Some(255),
+        signal: None,
+        stderr_tail: "bind [127.0.0.1]:1080: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 1080\nCould not request local forwarding.\n".into(),
+    };
+
+    assert_eq!(
+        session_failure(&failure_store(Vec::new()).1, &profile, &result),
+        "ssh exited with code 255 · forward 2/2 -D 1080 failed\n\nbind [127.0.0.1]:1080: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 1080\nCould not request local forwarding."
     );
 }
 
@@ -123,7 +146,7 @@ mod explicit_key_import {
 
     use line::{
         app::{App, AuthDraft, KeySource, ProfileDraft, SaveMode},
-        config::{AuthMethod, ConfigStore},
+        config::{AuthMethod, ConfigStore, PortForward},
     };
     use tempfile::tempdir;
 
@@ -157,6 +180,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: private_key.display().to_string(),
@@ -185,6 +210,41 @@ mod explicit_key_import {
     }
 
     #[test]
+    fn save_profile_persists_port_forwards_and_forward_only() {
+        let temp = tempdir().unwrap();
+        let private_key = temp.path().join("private-key");
+        generate_key(&private_key);
+        let store = ConfigStore::at(temp.path().join("line-home"));
+        let app = App::new(Vec::new());
+        let draft = ProfileDraft {
+            mode: SaveMode::Add,
+            id: None,
+            name: "Tunnels".into(),
+            host: "example.org".into(),
+            port: 22,
+            username: "root".into(),
+            jump_chain: Vec::new(),
+            forwards: vec![
+                PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+                PortForward::dynamic(None, 1080),
+            ],
+            forward_only: true,
+            auth: AuthDraft::Key {
+                source: KeySource::Import,
+                value: private_key.display().to_string(),
+                public_key: None,
+            },
+        };
+
+        let (loaded, saved) = save_profile(&store, &app, draft).unwrap();
+
+        assert_eq!(saved.forwards.len(), 2);
+        assert!(saved.forward_only);
+        assert_eq!(loaded.profiles[0].forwards, saved.forwards);
+        assert!(store.load().unwrap().profiles[0].forward_only);
+    }
+
+    #[test]
     fn stale_edit_cannot_replace_the_effective_profile_key() {
         let temp = tempdir().unwrap();
         let first_key = temp.path().join("first-key");
@@ -201,6 +261,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: path.display().to_string(),
@@ -226,6 +288,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: second_key.display().to_string(),
@@ -253,6 +317,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: private_key.display().to_string(),
@@ -287,6 +353,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: private_key.display().to_string(),
@@ -310,6 +378,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Existing,
                 value: first_private.display().to_string(),
@@ -329,6 +399,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Password {
                 password: "saved-password".into(),
             },
@@ -349,6 +421,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Password {
                 password: "saved-password".into(),
             },
@@ -374,6 +448,8 @@ mod explicit_key_import {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthDraft::Key {
                 source: KeySource::Import,
                 value: private_key.display().to_string(),

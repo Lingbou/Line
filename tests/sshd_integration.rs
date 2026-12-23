@@ -2,14 +2,18 @@
 mod linux {
     use std::{
         fs,
-        net::{TcpListener, TcpStream},
+        io::{self, Read, Write},
+        net::{Ipv4Addr, TcpListener, TcpStream},
+        os::unix::process::CommandExt,
         path::{Path, PathBuf},
         process::{Child, Command, Output, Stdio},
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use line::config::{AuthMethod, ConfigStore, JumpHop, Profile, ProfileHop, Profiles};
+    use line::config::{
+        AuthMethod, ConfigStore, JumpHop, PortForward, Profile, ProfileHop, Profiles,
+    };
     use tempfile::TempDir;
 
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -99,6 +103,117 @@ mod linux {
 
         let output = fixture.run_line();
         assert_failed(&output, &unreachable);
+        fixture.assert_no_lingering_ssh();
+    }
+
+    #[test]
+    fn line_supports_local_remote_and_socks_forwards() {
+        let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
+            return;
+        };
+        let local_port = free_port();
+        let dynamic_port = free_port();
+        let remote_port = free_port();
+        let (host_target_port, target_server) = spawn_remote_echo_target();
+        fixture.install_forwards(
+            vec![
+                PortForward::local(Some("127.0.0.1".into()), local_port, "127.0.0.1", 22),
+                PortForward::dynamic(Some("127.0.0.1".into()), dynamic_port),
+                PortForward::remote(
+                    Some("127.0.0.1".into()),
+                    remote_port,
+                    "127.0.0.1",
+                    host_target_port,
+                ),
+            ],
+            true,
+        );
+
+        let mut running = fixture.spawn_line();
+        let local_banner = read_ssh_banner(local_port);
+        assert!(
+            local_banner.starts_with("SSH-2.0-"),
+            "local forward banner: {local_banner:?}"
+        );
+        running.assert_running();
+
+        let mut socks = socks5_connect(dynamic_port, "127.0.0.1", 22);
+        let mut banner = [0_u8; 128];
+        let read = socks.read(&mut banner).expect("read SOCKS SSH banner");
+        assert!(
+            String::from_utf8_lossy(&banner[..read]).starts_with("SSH-2.0-"),
+            "SOCKS forward did not reach the target sshd"
+        );
+        running.assert_running();
+
+        let remote = wait_for_remote_forward(&fixture.target_name, remote_port);
+        assert!(remote.contains("remote-forward-ok"), "{remote}");
+        running.assert_running();
+        running.stop();
+        target_server.join().expect("remote target thread");
+        fixture.assert_no_lingering_ssh();
+    }
+
+    #[test]
+    fn line_names_a_local_forward_that_cannot_bind() {
+        let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
+            return;
+        };
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).expect("bind occupied port");
+        let port = occupied.local_addr().expect("occupied address").port();
+        fixture.install_forwards(
+            vec![PortForward::local(
+                Some("127.0.0.1".into()),
+                port,
+                "127.0.0.1",
+                22,
+            )],
+            true,
+        );
+
+        let output = fixture.run_line();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(255), "stderr:\n{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "line: port forward 1/1 -L 127.0.0.1:{port}:127.0.0.1:22 failed"
+            )),
+            "stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("Address already in use") || stderr.contains("cannot listen to port"),
+            "stderr:\n{stderr}"
+        );
+        drop(occupied);
+        fixture.assert_no_lingering_ssh();
+    }
+
+    #[test]
+    fn line_names_a_remote_forward_that_the_server_refuses() {
+        let Some(mut fixture) = Fixture::start(&workspace(), 1) else {
+            return;
+        };
+        fixture.install_forwards(
+            vec![PortForward::remote(
+                Some("127.0.0.1".into()),
+                22,
+                "127.0.0.1",
+                8080,
+            )],
+            true,
+        );
+
+        let output = fixture.run_line();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(255), "stderr:\n{stderr}");
+        assert!(
+            stderr.contains("line: port forward 1/1 -R 127.0.0.1:22:127.0.0.1:8080 failed"),
+            "stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("remote port forwarding failed") || stderr.contains("listen port 22"),
+            "stderr:\n{stderr}"
+        );
         fixture.assert_no_lingering_ssh();
     }
 
@@ -274,6 +389,44 @@ mod linux {
             self.save_target(chain, "Target");
         }
 
+        /// Replace the saved target profile with one that carries `forwards`.
+        fn install_forwards(&mut self, forwards: Vec<PortForward>, forward_only: bool) {
+            self.write_key_pair(
+                "Target",
+                &self.client_key.clone(),
+                &self.authorized_keys.clone(),
+            );
+            self.save_profiles(vec![Profile {
+                id: "target".into(),
+                name: "Target".into(),
+                host: self.target_name.clone(),
+                port: 22,
+                username: "root".into(),
+                jump_chain: self.endpoint_chain(),
+                forwards,
+                forward_only,
+                auth: AuthMethod::Key {
+                    private_key: PathBuf::from("keys/Target/key"),
+                    public_key: PathBuf::from("keys/Target/key.pub"),
+                },
+            }]);
+        }
+
+        fn spawn_line(&self) -> RunningLine {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_line"));
+            command
+                .env("LINE_CONFIG_DIR", &self.line_root)
+                .arg("Target")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0);
+            RunningLine {
+                child: command.spawn().expect("spawn line"),
+                finished: false,
+            }
+        }
+
         fn save_target(&self, chain: Vec<JumpHop>, key_name: &str) {
             self.save_profiles(vec![Profile {
                 id: "target".into(),
@@ -282,6 +435,8 @@ mod linux {
                 port: 22,
                 username: "root".into(),
                 jump_chain: chain,
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Key {
                     private_key: PathBuf::from(format!("keys/{key_name}/key")),
                     public_key: PathBuf::from(format!("keys/{key_name}/key.pub")),
@@ -323,6 +478,8 @@ mod linux {
                 port: self.host_port,
                 username: "root".into(),
                 jump_chain: Vec::new(),
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Key {
                     private_key: PathBuf::from("keys/Bastion/key"),
                     public_key: PathBuf::from("keys/Bastion/key.pub"),
@@ -337,6 +494,8 @@ mod linux {
                 jump_chain: vec![JumpHop::Profile(ProfileHop {
                     profile_id: "bastion".into(),
                 })],
+                forwards: Vec::new(),
+                forward_only: false,
                 auth: AuthMethod::Key {
                     private_key: PathBuf::from("keys/Target/key"),
                     public_key: PathBuf::from("keys/Target/key.pub"),
@@ -408,6 +567,200 @@ mod linux {
     impl Drop for Fixture {
         fn drop(&mut self) {
             self.cleanup.finish();
+        }
+    }
+
+    struct RunningLine {
+        child: Child,
+        finished: bool,
+    }
+
+    impl RunningLine {
+        fn assert_running(&mut self) {
+            if let Some(status) = self.child.try_wait().expect("poll line process") {
+                self.finished = true;
+                let mut stdout = String::new();
+                let mut stderr = String::new();
+                if let Some(mut pipe) = self.child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                if let Some(mut pipe) = self.child.stderr.take() {
+                    let _ = pipe.read_to_string(&mut stderr);
+                }
+                panic!(
+                    "line exited unexpectedly with {status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+                );
+            }
+        }
+
+        fn stop(&mut self) {
+            if self.finished {
+                return;
+            }
+            // The test starts line as its own process group so stopping it
+            // also stops the ssh child that owns the forwarding listeners.
+            unsafe {
+                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
+            }
+            let _ = wait_for_child(&mut self.child, STARTUP_TIMEOUT);
+            self.finished = true;
+        }
+    }
+
+    impl Drop for RunningLine {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn read_ssh_banner(port: u16) -> String {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut banner = [0_u8; 128];
+                if let Ok(read) = stream.read(&mut banner)
+                    && read > 0
+                {
+                    return String::from_utf8_lossy(&banner[..read]).into_owned();
+                }
+            }
+            if Instant::now() >= deadline {
+                panic!("forwarded port {port} did not produce an SSH banner");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn socks5_connect(proxy_port: u16, target_host: &str, target_port: u16) -> TcpStream {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            match try_socks5_connect(proxy_port, target_host, target_port) {
+                Ok(stream) => return stream,
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        panic!("SOCKS proxy on port {proxy_port} failed: {error}");
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+
+    fn try_socks5_connect(
+        proxy_port: u16,
+        target_host: &str,
+        target_port: u16,
+    ) -> io::Result<TcpStream> {
+        let mut stream = TcpStream::connect(("127.0.0.1", proxy_port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+
+        stream.write_all(&[0x05, 0x01, 0x00])?;
+        let mut greeting = [0_u8; 2];
+        stream.read_exact(&mut greeting)?;
+        if greeting != [0x05, 0x00] {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SOCKS5 greeting was rejected",
+            ));
+        }
+
+        let mut request = vec![0x05, 0x01, 0x00];
+        if let Ok(address) = target_host.parse::<Ipv4Addr>() {
+            request.push(0x01);
+            request.extend_from_slice(&address.octets());
+        } else {
+            let bytes = target_host.as_bytes();
+            request.push(0x03);
+            request.push(u8::try_from(bytes.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "target host name is too long")
+            })?);
+            request.extend_from_slice(bytes);
+        }
+        request.extend_from_slice(&target_port.to_be_bytes());
+        stream.write_all(&request)?;
+
+        let mut reply = [0_u8; 4];
+        stream.read_exact(&mut reply)?;
+        if reply[0] != 0x05 || reply[1] != 0x00 {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "SOCKS5 connect request was refused",
+            ));
+        }
+        let address_length = match reply[3] {
+            0x01 => 4,
+            0x03 => {
+                let mut length = [0_u8; 1];
+                stream.read_exact(&mut length)?;
+                usize::from(length[0])
+            }
+            0x04 => 16,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "SOCKS5 reply used an unknown address type",
+                ));
+            }
+        };
+        let mut discard = vec![0_u8; address_length + 2];
+        stream.read_exact(&mut discard)?;
+        Ok(stream)
+    }
+
+    fn spawn_remote_echo_target() -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind remote target");
+        let port = listener.local_addr().expect("remote address").port();
+        listener.set_nonblocking(true).expect("non-blocking target");
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + STARTUP_TIMEOUT;
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.write_all(b"remote-forward-ok\n");
+                        let _ = stream.flush();
+                        return;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            panic!("remote-forward target never received a connection");
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(error) => panic!("remote-forward target failed: {error}"),
+                }
+            }
+        });
+        (port, handle)
+    }
+
+    fn wait_for_remote_forward(container: &str, port: u16) -> String {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        loop {
+            let output = Command::new("docker")
+                .args([
+                    "exec",
+                    container,
+                    "sh",
+                    "-c",
+                    &format!("nc -w 2 127.0.0.1 {port}"),
+                ])
+                .output()
+                .expect("connect inside target container");
+            if output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("remote-forward-ok")
+            {
+                return String::from_utf8_lossy(&output.stdout).into_owned();
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "remote forward on port {port} did not deliver data\nstdout:\n{}\nstderr:\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            thread::sleep(Duration::from_millis(100));
         }
     }
 

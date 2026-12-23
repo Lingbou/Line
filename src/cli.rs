@@ -277,6 +277,14 @@ fn direct_connect(name: &str) -> ExitCode {
 
     match runner.connect(profile) {
         Ok(result) => {
+            if let Some(index) = result.failing_port_forward(&profile.forwards) {
+                eprintln!(
+                    "line: port forward {}/{} {} failed",
+                    index + 1,
+                    profile.forwards.len(),
+                    profile.forwards[index].summary()
+                );
+            }
             if let Some(code) = result.exit_code {
                 ExitCode::from(code as u8)
             } else if let Some(signal) = result.signal {
@@ -304,6 +312,8 @@ mod tests {
             port: 22,
             username: "root".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth: AuthMethod::Password {
                 password: "pw".into(),
             },

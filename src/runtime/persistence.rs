@@ -86,6 +86,8 @@ pub(super) fn save_profile(
     let mut profile =
         Profile::with_id(id, draft.name, draft.host, draft.port, draft.username, auth);
     profile.jump_chain = draft.jump_chain;
+    profile.forwards = draft.forwards;
+    profile.forward_only = draft.forward_only;
 
     let mode = draft.mode;
     let saved_id = profile.id.clone();

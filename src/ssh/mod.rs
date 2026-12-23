@@ -152,6 +152,51 @@ impl SessionResult {
             .iter()
             .position(|host| mentions_host(&self.stderr_tail, host))
     }
+
+    /// Index of the port-forward rule the OpenSSH diagnostics single out.
+    ///
+    /// OpenSSH prints the listen port on the line that reports a bind or
+    /// remote-forward failure. Matching is limited to those lines so an
+    /// unrelated diagnostic containing the same number cannot attribute a
+    /// failure to the wrong rule.
+    #[must_use]
+    pub fn failing_port_forward(&self, forwards: &[crate::config::PortForward]) -> Option<usize> {
+        let failing_lines: Vec<&str> = self
+            .stderr_tail
+            .lines()
+            .filter(|line| is_port_forward_failure_line(line))
+            .collect();
+        if failing_lines.is_empty() {
+            return None;
+        }
+        forwards.iter().position(|forward| {
+            let port = forward.listen_port().to_string();
+            failing_lines
+                .iter()
+                .any(|line| contains_port_token(line, &port))
+        })
+    }
+}
+
+fn is_port_forward_failure_line(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains("remote port forwarding failed")
+        || lower.contains("could not request local forwarding")
+        || lower.contains("cannot listen to port")
+        || (lower.contains("bind ")
+            && (lower.contains("address already in use")
+                || lower.contains("permission denied")
+                || lower.contains("cannot assign requested address")
+                || lower.contains("invalid argument")))
+}
+
+fn contains_port_token(line: &str, port: &str) -> bool {
+    line.match_indices(port).any(|(start, _)| {
+        let before = line[..start].chars().next_back();
+        let after = line[start + port.len()..].chars().next();
+        !before.is_some_and(|character| character.is_ascii_digit())
+            && !after.is_some_and(|character| character.is_ascii_digit())
+    })
 }
 
 fn mentions_host(diagnostics: &str, host: &str) -> bool {
@@ -168,6 +213,60 @@ fn mentions_host(diagnostics: &str, host: &str) -> bool {
 /// Characters that continue a host or address token in OpenSSH diagnostics.
 fn host_token_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | ':')
+}
+
+#[cfg(test)]
+mod forward_failure_tests {
+    use super::*;
+    use crate::config::PortForward;
+
+    fn result(stderr: &str) -> SessionResult {
+        SessionResult {
+            exit_code: Some(255),
+            signal: None,
+            stderr_tail: stderr.into(),
+        }
+    }
+
+    #[test]
+    fn identifies_the_rule_whose_listen_port_failed_to_bind() {
+        let rules = vec![
+            PortForward::local(None, 8080, "localhost", 80),
+            PortForward::dynamic(None, 1080),
+        ];
+        let diagnostic = "bind [127.0.0.1]:1080: Address already in use\nchannel_setup_fwd_listener_tcpip: cannot listen to port: 1080\nCould not request local forwarding.\n";
+
+        assert_eq!(result(diagnostic).failing_port_forward(&rules), Some(1));
+    }
+
+    #[test]
+    fn identifies_a_remote_forward_refusal() {
+        let rules = vec![PortForward::remote(
+            Some("127.0.0.1".into()),
+            9000,
+            "localhost",
+            3000,
+        )];
+        let diagnostic = "Error: remote port forwarding failed for listen port 9000\n";
+
+        assert_eq!(result(diagnostic).failing_port_forward(&rules), Some(0));
+    }
+
+    #[test]
+    fn ignores_diagnostics_that_do_not_report_a_forward_failure() {
+        let rules = vec![PortForward::local(None, 8080, "localhost", 80)];
+        let diagnostic = "ssh: connect to host 10.0.0.5 port 8080: Connection refused\n";
+
+        assert_eq!(result(diagnostic).failing_port_forward(&rules), None);
+    }
+
+    #[test]
+    fn does_not_match_a_port_inside_a_longer_number() {
+        let rules = vec![PortForward::dynamic(None, 1080)];
+        let diagnostic = "bind [127.0.0.1]:10800: Address already in use\n";
+
+        assert_eq!(result(diagnostic).failing_port_forward(&rules), None);
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +293,8 @@ pub(super) mod test_support {
             port: 2222,
             username: "alice".into(),
             jump_chain: Vec::new(),
+            forwards: Vec::new(),
+            forward_only: false,
             auth,
         }
     }

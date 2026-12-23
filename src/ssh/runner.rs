@@ -326,16 +326,27 @@ impl SshRunner {
             // keeps authentication, network, and changed-host-key failures.
             .arg("LogLevel=ERROR")
             .arg("-o")
-            .arg("ConnectionAttempts=1")
-            .arg("-tt")
-            .arg("-p")
-            .arg(profile.port.to_string());
+            .arg("ConnectionAttempts=1");
+        if !profile.forward_only {
+            command.arg("-tt");
+        }
+        command.arg("-p").arg(profile.port.to_string());
 
         if !jump_chain.is_empty() {
             command.arg("-o").arg(format!(
                 "ProxyCommand={}",
                 self.proxy_command(&jump_chain, &system_config, &null_device, &known_hosts)
             ));
+        }
+
+        if !profile.forwards.is_empty() {
+            command.arg("-o").arg("ExitOnForwardFailure=yes");
+            for forward in &profile.forwards {
+                command.arg(forward.flag()).arg(forward.openssh_spec());
+            }
+        }
+        if profile.forward_only {
+            command.arg("-N");
         }
 
         match &profile.auth {
@@ -697,6 +708,125 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn port_forwards_are_passed_to_openssh_in_order() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            printf '%s\n' "$@" > "$RECORD"
+            exit 0
+            "#,
+        );
+        let line_dir = dir.path().join("line");
+        let runner = SshRunner::for_test(&line_dir, fake, "ssh-keygen", "/bin/false");
+        let mut target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+        target.forwards = vec![
+            crate::config::PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+            crate::config::PortForward::remote(None, 9000, "10.0.0.2", 3000),
+            crate::config::PortForward::dynamic(Some("127.0.0.1".into()), 1080),
+        ];
+
+        runner.connect(&target).expect("ssh invocation");
+
+        let args: Vec<String> = fs::read_to_string(record)
+            .expect("recorded args")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-o", "ExitOnForwardFailure=yes"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-L", "127.0.0.1:8080:localhost:80"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-R", "9000:10.0.0.2:3000"])
+        );
+        assert!(args.windows(2).any(|pair| pair == ["-D", "127.0.0.1:1080"]));
+        let local = args
+            .iter()
+            .position(|arg| arg == "-L")
+            .expect("local forward");
+        let remote = args
+            .iter()
+            .position(|arg| arg == "-R")
+            .expect("remote forward");
+        let dynamic = args
+            .iter()
+            .position(|arg| arg == "-D")
+            .expect("dynamic forward");
+        assert!(local < remote && remote < dynamic, "{args:?}");
+        assert!(args.contains(&"-tt".to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forward_only_omits_remote_tty_and_adds_n() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(
+            &dir,
+            &record,
+            r#"
+            printf '%s\n' "$@" > "$RECORD"
+            exit 0
+            "#,
+        );
+        let line_dir = dir.path().join("line");
+        let runner = SshRunner::for_test(&line_dir, fake, "ssh-keygen", "/bin/false");
+        let mut target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+        target.forwards = vec![crate::config::PortForward::dynamic(None, 1080)];
+        target.forward_only = true;
+
+        runner.connect(&target).expect("ssh invocation");
+
+        let args: Vec<String> = fs::read_to_string(record)
+            .expect("recorded args")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(args.contains(&"-N".to_owned()), "{args:?}");
+        assert!(!args.contains(&"-tt".to_owned()), "{args:?}");
+        assert!(args.windows(2).any(|pair| pair == ["-D", "1080"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["-o", "ExitOnForwardFailure=yes"])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_port_forward_is_rejected_before_ssh_runs() {
+        let dir = TempDir::new().expect("temp dir");
+        let record = dir.path().join("record");
+        let fake = fake_ssh(&dir, &record, "exit 0");
+        let line_dir = dir.path().join("line");
+        let runner = SshRunner::for_test(&line_dir, fake, "ssh-keygen", "/bin/false");
+        let mut target = profile(AuthMethod::Key {
+            private_key: PathBuf::from("keys/Example/key"),
+            public_key: PathBuf::from("keys/Example/key.pub"),
+        });
+        target.forwards = vec![crate::config::PortForward::local(None, 0, "localhost", 80)];
+
+        let error = runner.connect(&target).expect_err("invalid forward");
+
+        assert!(matches!(error, SshError::InvalidProfile(_)), "{error:?}");
+        assert!(!record.exists(), "ssh must not run with an invalid forward");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn profile_backed_hop_uses_the_referenced_endpoint_and_key() {
         let dir = TempDir::new().expect("temp dir");
         let record = dir.path().join("record");
@@ -719,6 +849,8 @@ mod tests {
                     port: 2200,
                     username: "ops".into(),
                     jump_chain: Vec::new(),
+                    forwards: Vec::new(),
+                    forward_only: false,
                     auth: AuthMethod::Key {
                         private_key: PathBuf::from("keys/Bastion/key"),
                         public_key: PathBuf::from("keys/Bastion/key.pub"),
@@ -799,6 +931,8 @@ mod tests {
                     port: 22,
                     username: "ops".into(),
                     jump_chain: Vec::new(),
+                    forwards: Vec::new(),
+                    forward_only: false,
                     auth: AuthMethod::Password {
                         password: "secret".into(),
                     },

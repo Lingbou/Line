@@ -157,11 +157,12 @@ Mouse clicks and scroll wheel are also supported for selection and navigation.
 | `Ctrl+E` / `End` | Move cursor to end of line |
 | `Ctrl+U` | Delete to start of line |
 | `Ctrl+K` | Delete to end of line |
-| `Space` | Toggle auth method or show/hide password |
+| `Space` | Toggle auth method, show/hide password, or cycle the focused selector |
 
 When adding a connection:
 - `Username` defaults to `root`; `Port` defaults to `22`.
 - You can paste command shorthands like `ssh -p 2222 root@192.0.2.1` or `user@host:port` directly into the Host field; Line automatically parses the components.
+- Pasting a command with forwarding flags stores them on the connection: `ssh -L 8080:localhost:80 -R 9000:localhost:3000 -D 1080 root@example.com`. Add `-N` to keep only the forwards and skip the remote shell. The form's Forwards selector can then switch between `none`, with a shell, and forward-only.
 
 ## Configuration
 
@@ -182,6 +183,12 @@ All state is kept under `~/.line/` (or `$LINE_CONFIG_DIR`):
 If only a private key is imported without a public key, Line automatically derives the corresponding `.pub` file using `ssh-keygen`.
 
 Password profiles currently store the password as plaintext in `profiles.json` and its backup, protected by directory and file permissions. Use key authentication if plaintext credential storage is not acceptable.
+
+### Port Forwarding
+
+Rules are stored on the profile in OpenSSH order and passed as `-L`, `-R`, and `-D` arguments on every connection. Empty rules and the normal shell mode are omitted from JSON; existing profiles remain readable.
+
+When forwards are present Line passes `-o ExitOnForwardFailure=yes`. A bind conflict or remote refusal names the failing rule as `forward i/n -L ... failed` while keeping OpenSSH's diagnostics. A forward-only profile opens no remote shell and requires at least one rule.
 
 ## OpenSSH Behavior
 

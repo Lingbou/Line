@@ -118,6 +118,17 @@ impl App {
                 }
                 _ => {}
             },
+            Some(FormField::Forwards) => match key.code {
+                KeyCode::Left => {
+                    self.cycle_forward_mode(-1);
+                    return AppAction::None;
+                }
+                KeyCode::Right | KeyCode::Char(' ') => {
+                    self.cycle_forward_mode(1);
+                    return AppAction::None;
+                }
+                _ => {}
+            },
             Some(FormField::KeySource) => match key.code {
                 KeyCode::Left => {
                     self.cycle_key_source(-1);

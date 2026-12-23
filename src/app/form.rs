@@ -1,9 +1,10 @@
 use crate::config::{
-    AuthMethod, JumpHop, Profile, ProfileHop, profile_name_is_path_safe, profile_names_equal,
+    AuthMethod, JumpHop, PortForward, Profile, ProfileHop, profile_name_is_path_safe,
+    profile_names_equal,
 };
 
 use super::{
-    AuthDraft, DEFAULT_PORT, FormField, JumpChoice, KeySource, ProfileDraft, SaveMode,
+    AuthDraft, DEFAULT_PORT, FormField, ForwardMode, JumpChoice, KeySource, ProfileDraft, SaveMode,
     helpers::{parse_endpoint_shorthand, parse_jump_chain, path_to_string},
 };
 
@@ -70,6 +71,8 @@ pub struct FormState {
     pub username: String,
     pub jump_chain: Vec<JumpHop>,
     pub jump: JumpChoice,
+    pub forwards: Vec<PortForward>,
+    pub forward_mode: ForwardMode,
     pub auth: AuthDraft,
     pub field: FormField,
     pub cursor: usize,
@@ -92,6 +95,8 @@ impl std::fmt::Debug for FormState {
             .field("username", &self.username)
             .field("jump_chain", &self.jump_chain)
             .field("jump", &self.jump)
+            .field("forwards", &self.forwards)
+            .field("forward_mode", &self.forward_mode)
             .field("auth", &self.auth)
             .field("field", &self.field)
             .field("cursor", &self.cursor)
@@ -113,6 +118,8 @@ impl FormState {
             username: "root".to_owned(),
             jump_chain: Vec::new(),
             jump: JumpChoice::Direct,
+            forwards: Vec::new(),
+            forward_mode: ForwardMode::None,
             auth: AuthDraft::Password {
                 password: String::new(),
             },
@@ -143,6 +150,14 @@ impl FormState {
             username: profile.username.clone(),
             jump_chain: profile.jump_chain.clone(),
             jump: JumpChoice::from_chain(&profile.jump_chain),
+            forwards: profile.forwards.clone(),
+            forward_mode: if profile.forwards.is_empty() {
+                ForwardMode::None
+            } else if profile.forward_only {
+                ForwardMode::ForwardOnly
+            } else {
+                ForwardMode::Shell
+            },
             auth,
             field: FormField::Name,
             cursor: profile.name.chars().count(),
@@ -159,6 +174,7 @@ impl FormState {
             FormField::Host,
             FormField::Port,
             FormField::Jump,
+            FormField::Forwards,
             FormField::Authentication,
         ];
         match &self.auth {
@@ -206,6 +222,7 @@ impl FormState {
                 _ => None,
             },
             FormField::Jump
+            | FormField::Forwards
             | FormField::Authentication
             | FormField::ShowPassword
             | FormField::KeySource => None,
@@ -236,6 +253,7 @@ impl FormState {
                 _ => None,
             },
             FormField::Jump
+            | FormField::Forwards
             | FormField::Authentication
             | FormField::ShowPassword
             | FormField::KeySource => None,
@@ -321,7 +339,7 @@ impl FormState {
         let mut port_text = self.port.trim().to_owned();
         // Permit the familiar `user@host:port` shorthand when a dedicated
         // field was left blank. Bracketed IPv6 is handled as well.
-        let jump_from_host = parse_endpoint_shorthand(&mut host, &mut username, &mut port_text)?;
+        let pasted = parse_endpoint_shorthand(&mut host, &mut username, &mut port_text)?;
         if username.is_empty() {
             username = "root".to_owned();
         }
@@ -340,7 +358,7 @@ impl FormState {
 
         // A chain pasted into the Host field is explicit input, so it wins
         // over whatever the jump selector happens to show.
-        let jump_chain = match jump_from_host {
+        let jump_chain = match pasted.jump {
             Some(spec) => parse_jump_chain(&spec)?,
             None => match &self.jump {
                 JumpChoice::Direct => Vec::new(),
@@ -350,6 +368,25 @@ impl FormState {
                 JumpChoice::Custom => self.jump_chain.clone(),
             },
         };
+
+        // Likewise, forwarding flags in the pasted command replace whatever
+        // the form held; without them the selector decides how the saved
+        // rules are used.
+        let (forwards, forward_only) = match (pasted.forwards, pasted.forward_only) {
+            (Some(rules), flag) => (rules, flag.unwrap_or(false)),
+            (None, Some(true)) => (self.forwards.clone(), true),
+            (None, _) => match self.forward_mode {
+                ForwardMode::None => (Vec::new(), false),
+                ForwardMode::Shell => (self.forwards.clone(), false),
+                ForwardMode::ForwardOnly => (self.forwards.clone(), true),
+            },
+        };
+        if forward_only && forwards.is_empty() {
+            return Err("Forward-only mode needs at least one -L, -R, or -D rule".into());
+        }
+        for forward in &forwards {
+            forward.validate().map_err(|error| error.to_string())?;
+        }
 
         let auth = match &self.auth {
             AuthDraft::Password { password } => {
@@ -393,6 +430,8 @@ impl FormState {
             port,
             username,
             jump_chain,
+            forwards,
+            forward_only,
             auth,
         })
     }

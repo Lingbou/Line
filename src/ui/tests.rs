@@ -7,9 +7,10 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use crate::{
     app::{
-        App, AppAction, AuthDraft, FormField, JumpChoice, KeyChoice, KeySource, MouseTarget, Screen,
+        App, AppAction, AuthDraft, FormField, ForwardMode, JumpChoice, KeyChoice, KeySource,
+        MouseTarget, Screen,
     },
-    config::{AuthMethod, JumpHop, Profile, ProfileHop},
+    config::{AuthMethod, JumpHop, PortForward, Profile, ProfileHop},
 };
 
 use super::{browse::visible_profile_range, draw, form::existing_key_label, helpers::truncate};
@@ -23,6 +24,8 @@ fn profile(name: &str) -> Profile {
         port: 22,
         username: "root".into(),
         jump_chain: Vec::new(),
+        forwards: Vec::new(),
+        forward_only: false,
         auth: AuthMethod::Key {
             private_key: key_directory.join("key"),
             public_key: key_directory.join("key.pub"),
@@ -320,6 +323,80 @@ fn browse_detail_reports_a_direct_connection() {
 
     let rendered = rendered_text(&terminal);
     assert!(rendered.contains("Jump  direct"), "{rendered}");
+}
+
+#[test]
+fn browse_detail_lists_port_forwards() {
+    let mut target = profile("Target");
+    target.forwards = vec![
+        PortForward::local(Some("127.0.0.1".into()), 8080, "localhost", 80),
+        PortForward::dynamic(None, 1080),
+    ];
+    let mut app = App::new(vec![target]);
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    assert!(
+        rendered.contains("Forwards  -L 127.0.0.1:8080:localhost:80 · -D 1080"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn browse_detail_marks_a_forward_only_session() {
+    let mut target = profile("Target");
+    target.forwards = vec![PortForward::dynamic(None, 1080)];
+    target.forward_only = true;
+    let mut app = App::new(vec![target]);
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    assert!(
+        rendered.contains("Forwards  forward only · -D 1080"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn connection_form_shows_the_forwards_selector() {
+    let mut app = App::new(Vec::new());
+    app.begin_add();
+    let form = app.form_mut().unwrap();
+    form.forwards = vec![PortForward::local(None, 8080, "localhost", 80)];
+    form.forward_mode = ForwardMode::Shell;
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    assert!(
+        rendered.contains("Forwards  ‹ 1 rule (shell) ›"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Jump  ‹ direct ›"), "{rendered}");
+}
+
+#[test]
+fn connection_form_without_forwards_shows_the_paste_hint() {
+    let mut app = App::new(Vec::new());
+    app.begin_add();
+
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+
+    let rendered = rendered_text(&terminal);
+    assert!(
+        rendered.contains("Forwards  ‹ none · paste -L/-R/-D in Host ›"),
+        "{rendered}"
+    );
 }
 
 #[test]

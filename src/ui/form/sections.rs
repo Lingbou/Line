@@ -7,7 +7,8 @@ use ratatui::{
 };
 
 use crate::app::{
-    App, AuthDraft, FormField, FormState, JumpChoice, KeySource, MouseRegions, MouseTarget,
+    App, AuthDraft, FormField, FormState, ForwardMode, JumpChoice, KeySource, MouseRegions,
+    MouseTarget,
 };
 
 use super::{
@@ -79,7 +80,8 @@ pub(super) fn draw_form_fields(
     input(frame, host, "Host", &form.host, FormField::Host, regions);
     input(frame, port, "Port", &form.port, FormField::Port, regions);
     let auth_y = if roomy { 8 } else { 9 };
-    render_jump_selector(frame, row(area, auth_y - 2, 1), app, form, regions);
+    render_jump_selector(frame, row(area, auth_y - 3, 1), app, form, regions);
+    render_forwards_selector(frame, row(area, auth_y - 2, 1), form, regions);
     hint(frame, row(area, auth_y - 1, 1), "Authentication");
     render_segmented_auth(frame, row(area, auth_y, 1), form, regions);
     match &form.auth {
@@ -215,6 +217,72 @@ fn render_jump_selector(
         rect.height,
         MouseTarget::Field(FormField::Jump),
     );
+}
+
+/// Render the port-forward selector: `none`, the saved rules with a shell, or
+/// the saved rules as a forward-only (`-N`) session.
+fn render_forwards_selector(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    form: &FormState,
+    regions: &mut MouseRegions,
+) {
+    if rect.width == 0 || rect.height == 0 {
+        return;
+    }
+    let active = form.field == FormField::Forwards;
+    let label = match form.forward_mode {
+        ForwardMode::None => {
+            if form.forwards.is_empty() {
+                "none · paste -L/-R/-D in Host".to_owned()
+            } else {
+                "none".to_owned()
+            }
+        }
+        ForwardMode::Shell => format!("{} (shell)", rule_count_label(form.forwards.len())),
+        ForwardMode::ForwardOnly => {
+            format!("{} (forward only)", rule_count_label(form.forwards.len()))
+        }
+    };
+    let value_style = if active {
+        Style::default().fg(ACCENT_2)
+    } else {
+        Style::default().fg(TEXT)
+    };
+    let text = Line::from(vec![
+        Span::styled("Forwards  ", Style::default().fg(MUTED)),
+        Span::styled(
+            truncate(
+                &format!("‹ {label} ›"),
+                rect.width.saturating_sub(12) as usize,
+            ),
+            value_style,
+        ),
+    ]);
+    frame.render_widget(
+        Paragraph::new(text),
+        Rect::new(
+            rect.x + 2,
+            rect.y,
+            rect.width.saturating_sub(2),
+            rect.height,
+        ),
+    );
+    regions.add(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        MouseTarget::Field(FormField::Forwards),
+    );
+}
+
+fn rule_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 rule".to_owned()
+    } else {
+        format!("{count} rules")
+    }
 }
 
 /// Summarize the pasted chain in one selector label.
